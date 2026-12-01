@@ -14,12 +14,12 @@ map_matcher_node:
     local_map_topic_name: "/local_map"
 
     # LiDAR点群をダウンサンプルする時のボクセルサイズ(マシンスペックに合わせて調整)
-    VOXEL_SIZE: 0.2
+    VOXEL_SIZE: 0.1
     # map点群をダウンサンプルするときのボクセルサイズ(マシンスペックに合わせて調整)
-    VOXEL_SIZE_MAP: 0.2
+    VOXEL_SIZE_MAP: 0.1
 
     # 値の距離以内の点群を処理する(m)
-    LIMIT_RANGE: 40.0
+    LIMIT_RANGE: 30.0
     LIMIT_RANGE_HEIGHT: 30.0
     # 前回地図を切り出した位置からこの距離(m)以上動いたら地図を切り出し直す
     # 切り出し範囲は LIMIT_RANGE + この値 になる
@@ -31,11 +31,11 @@ map_matcher_node:
     MATCHING_SCORE_TH: 0.4
 
     # Matching Parameters # 基本ノータッチで大丈夫です
-    TRANS_EPSILON: 0.001
+    TRANS_EPSILON: 0.0005
     STEP_SIZE: 0.1
     # RESOLUTION: 0.1
-    RESOLUTION: 0.8
-    MAX_ITERATION: 35.0 # 最適化計算を最大何回繰り返すか
+    RESOLUTION: 0.75
+    MAX_ITERATION: 50.0 # 最適化計算を最大何回繰り返すか
 
 
     # Map Offset

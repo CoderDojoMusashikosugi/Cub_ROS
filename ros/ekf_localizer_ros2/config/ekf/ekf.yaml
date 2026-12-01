@@ -35,14 +35,14 @@ ekf_localizer_node:
     INIT_Z: 0.0
     INIT_ROLL: 0.0
     INIT_PITCH: 0.0
-    INIT_YAW: 2.82
-    # INIT_YAW: 0.0
+    # INIT_YAW: 2.82
+    INIT_YAW: 0.0
     INIT_SIGMA: 0.2
     
     # Sensor noise parameters
     SIGMA_IMU: 0.01
     SIGMA_ODOM: 0.05
-    SIGMA_NDT: 0.25
+    SIGMA_NDT: 0.15
     SIGMA_GPS: 4.0                    # GPS標準測定更新時のノイズ [m]
     
     # Motion noise parameters
@@ -92,8 +92,8 @@ ekf_localizer_node:
     MAX_ODOM_VELOCITY: 1.5              # [m/s] オドメトリ更新での最大速度
     MAX_ODOM_ANGULAR_VELOCITY: 2.0      # [rad/s] オドメトリ更新での最大角速度
     MAX_IMU_ANGULAR_VELOCITY: 2.0       # [rad/s] IMU更新での最大角速度
-    MAX_NDT_POSITION_JUMP: 5.0          # [m] NDT観測更新での最大位置変化
-    MAX_NDT_YAW_JUMP_DEG: 40.0              # [deg] NDT観測更新での最大方位変化
+    MAX_NDT_POSITION_JUMP: 3.0          # [m] NDT観測更新での最大位置変化
+    MAX_NDT_YAW_JUMP_DEG: 20.0          # [deg] NDT観測更新での最大方位変化
 
 
 # ========================================
