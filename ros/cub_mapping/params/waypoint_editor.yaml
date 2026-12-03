@@ -15,3 +15,9 @@ waypoint_manager_node:
     # Visualization settings
     show_waypoint_numbers: true
     show_connections: true
+
+    # require_inputグループの最後のwaypoint(停止地点)に停止線を表示する
+    # 範囲は cub_behavior_tree の waypoint_navigator の同名パラメータと値を合わせること
+    show_stop_lines: true
+    stop_line_margin: 0.3      # 停止線をwaypointからこの距離[m]手前に描く(Nav2のxy_goal_toleranceと同じ値)
+    stop_line_half_width: 3.0  # 停止線の長さ(waypointから左右それぞれ)[m]

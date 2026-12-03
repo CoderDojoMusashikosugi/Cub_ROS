@@ -2,6 +2,7 @@
 #include <rclcpp_action/rclcpp_action.hpp>
 #include <nav2_msgs/action/navigate_to_pose.hpp>
 #include <nav2_msgs/msg/speed_limit.hpp>
+#include <geometry_msgs/msg/point.hpp>
 #include <geometry_msgs/msg/pose_stamped.hpp>
 #include <tf2_ros/buffer.h>
 #include <tf2_ros/transform_listener.h>
@@ -33,7 +34,9 @@ struct Waypoint {
 struct WaypointGroup {
   std::string group_name;
   bool require_input;
-  bool queue = false;  // trueなら、最後の2つのwaypointの間を行列区間としてqueue_followerで走る
+  // trueなら、全waypointをつないだ折れ線を行列区間としてqueue_followerで走る。
+  // 最初のwaypoint(行列区間の始点)まではNav2で行く。2点以上必要。
+  bool queue = false;
   std::vector<Waypoint> waypoints;
 };
 
@@ -58,6 +61,17 @@ public:
     final_approach_speed_ = this->declare_parameter<double>("final_approach_speed", 0.3);
     // 最後のwaypointまでの直線距離がこの値[m]を切ったら速度を落とす
     final_approach_distance_ = this->declare_parameter<double>("final_approach_distance", 3.0);
+    // 停止地点(require_inputグループの最後のwaypoint)は、点ではなく「waypointを通りyawに垂直な直線(停止線)」に
+    // 達したら到着とする。横断歩道前の歩道際は直線で、そのどこで止まってもよいため。
+    // waypointのyawは横断する向き(歩道際に垂直)に合わせておくこと。
+    enable_stop_line_ = this->declare_parameter<bool>("enable_stop_line", true);
+    // 停止線のこの距離[m]手前に来たら到着とする。
+    // Nav2のgoal checkerのxy_goal_tolerance(waypointの半径0.3m)と同じ値にすると、
+    // 停止線がその円の手前端に接し、waypointの近くでも離れた所でも同じ深さで止まる。
+    stop_line_margin_ = this->declare_parameter<double>("stop_line_margin", 0.3);
+    // 停止線として扱う範囲。waypointから線に沿って左右この距離[m]以内。
+    // 歩道際に沿って歩いてきたときに、横断歩道から離れた場所で到着扱いになるのを防ぐ。
+    stop_line_half_width_ = this->declare_parameter<double>("stop_line_half_width", 3.0);
     speed_limit_pub_ = this->create_publisher<nav2_msgs::msg::SpeedLimit>("/speed_limit", 10);
 
     navigate_to_pose_client_ = rclcpp_action::create_client<NavigateToPose>(this, "navigate_to_pose");
@@ -101,6 +115,9 @@ private:
   double final_approach_speed_{0.3};  // require_inputグループの最後のwaypoint(停止地点)に近づいたときの速度上限[m/s]。0以下で無効。
   double final_approach_distance_{2.0}; // require_inputグループの最後のwaypoint(停止地点)までの直線距離がこの値[m]を切ったら速度を落とす
   bool final_approach_slowdown_active_{false};
+  bool enable_stop_line_{true};
+  double stop_line_margin_{0.3};
+  double stop_line_half_width_{3.0};
   rclcpp::TimerBase::SharedPtr resend_timer_;
 
   std::mutex mutex_;
@@ -153,6 +170,18 @@ private:
     }
     const WaypointGroup & group = waypoint_groups_[current_group_index_];
     return group.require_input && current_waypoint_index_ + 1 == group.waypoints.size();
+  }
+
+  // 停止地点wpを通りyawに垂直な直線(停止線)に、位置(x, y)が達しているか。
+  // 地図上で車道は横断歩道の入口以外塞いであり、その入口は停止線上にあるので、
+  // 停止地点に物があって車道へ回り込もうとしても、線を越える時点で止まる。
+  bool reached_stop_line(double x, double y, const Waypoint & wp) const
+  {
+    const double c = std::cos(wp.yaw);
+    const double s = std::sin(wp.yaw);
+    const double along = (x - wp.x) * c + (y - wp.y) * s;     // yaw方向(横断する向き)の位置。線上で0
+    const double lateral = -(x - wp.x) * s + (y - wp.y) * c;  // 線に沿った方向の位置
+    return along >= -stop_line_margin_ && std::abs(lateral) <= stop_line_half_width_;
   }
 
   // controller_serverの速度上限を設定する。limit<=0で上限解除。
@@ -219,6 +248,13 @@ private:
           group.waypoints.push_back(wp);
         }
 
+        if (group.queue && group.waypoints.size() < 2) {
+          RCLCPP_WARN(
+            this->get_logger(),
+            "Group '%s' has queue: true but fewer than 2 waypoints; it is navigated with Nav2.",
+            group.group_name.c_str());
+        }
+
         waypoint_groups_.push_back(group);
       }
 
@@ -261,10 +297,8 @@ private:
       return;
     }
 
-    // 行列グループの最後のwaypointへは、Nav2ではなくqueue_followerで走る
-    if (current_group.queue && current_group.waypoints.size() >= 2 &&
-      current_waypoint_index_ + 1 == current_group.waypoints.size())
-    {
+    // 行列グループは、最初のwaypoint(行列区間の始点)までNav2で行き、そこから先をqueue_followerで走る
+    if (current_group.queue && current_group.waypoints.size() >= 2 && current_waypoint_index_ == 1) {
       start_queue_follow(current_group);
       return;
     }
@@ -274,29 +308,30 @@ private:
     send_navigate_to_pose(current_group.waypoints[current_waypoint_index_], false);
   }
 
-  // 行列区間(最後から2番目 -> 最後のwaypointの直線)をqueue_followerに任せる
+  // 行列区間(グループの全waypointをつないだ折れ線)をqueue_followerに任せる
   void start_queue_follow(const WaypointGroup & group)
   {
-    const Waypoint & start = group.waypoints[group.waypoints.size() - 2];
-    const Waypoint & end = group.waypoints.back();
-    RCLCPP_INFO(this->get_logger(), "Queue section in group '%s': handing over to queue_follower.",
-                group.group_name.c_str());
+    RCLCPP_INFO(this->get_logger(), "Queue section in group '%s' (%zu waypoints): handing over to queue_follower.",
+                group.group_name.c_str(), group.waypoints.size());
 
     // 走行中のNav2のゴールを止める。古いゴールのコールバックは通し番号で無視される
     ++goal_seq_;
     navigate_to_pose_client_->async_cancel_all_goals();
 
     if (!queue_follow_client_->wait_for_action_server(5s)) {
+      // 残りのwaypointを通常どおりNav2で順に走る
       RCLCPP_ERROR(this->get_logger(), "queue_follow action server not available. Using Nav2 instead.");
-      send_navigate_to_pose(end, false);
+      send_navigate_to_pose(group.waypoints[current_waypoint_index_], false);
       return;
     }
 
     QueueFollow::Goal goal;
-    goal.start.x = start.x;
-    goal.start.y = start.y;
-    goal.end.x = end.x;
-    goal.end.y = end.y;
+    for (const auto & wp : group.waypoints) {
+      geometry_msgs::msg::Point p;
+      p.x = wp.x;
+      p.y = wp.y;
+      goal.path.push_back(p);
+    }
 
     rclcpp_action::Client<QueueFollow>::SendGoalOptions options;
     options.result_callback =
@@ -307,7 +342,7 @@ private:
           RCLCPP_ERROR(this->get_logger(), "Queue section failed: %s", result.result->message.c_str());
         }
         // 失敗しても次へ進む(require_inputなら入力待ちになる)
-        current_waypoint_index_++;
+        current_waypoint_index_ = waypoint_groups_[current_group_index_].waypoints.size();
         send_next_goal();
       };
     queue_follow_client_->async_send_goal(goal, options);
@@ -444,6 +479,23 @@ private:
       return;
     }
 
+    // 停止地点: 停止線に達したら、Nav2の到達判定を待たずにゴールをキャンセルして入力待ちにする
+    if (enable_stop_line_ && is_final_waypoint()) {
+      const auto & p = feedback->current_pose.pose.position;
+      if (reached_stop_line(p.x, p.y, wp)) {
+        RCLCPP_INFO(
+          this->get_logger(),
+          "Reached the stop line of group '%s' (%.2f m from the waypoint); stopping.",
+          current_group.group_name.c_str(), dist);
+        // キャンセルしたゴールのコールバックは通し番号で無視する
+        ++goal_seq_;
+        navigate_to_pose_client_->async_cancel_all_goals();
+        current_waypoint_index_++;
+        send_next_goal();  // require_inputグループなので入力待ちになる
+        return;
+      }
+    }
+
     // 停止地点: 近づいたら速度を落とす
     if (final_approach_slowdown_active_ || final_approach_speed_ <= 0.0 || !is_final_waypoint()) {
       return;
@@ -564,6 +616,13 @@ private:
       const double dx = tf.transform.translation.x - wp.x;
       const double dy = tf.transform.translation.y - wp.y;
       const double dist = std::hypot(dx, dy);
+
+      // 停止線に達していれば到着扱いで、再送しない
+      if (enable_stop_line_ &&
+        reached_stop_line(tf.transform.translation.x, tf.transform.translation.y, wp))
+      {
+        return ResendDecision::None;
+      }
 
       if (dist > 2.0) {
         RCLCPP_WARN(

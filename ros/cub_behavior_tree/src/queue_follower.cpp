@@ -1,11 +1,12 @@
 // 行列区間を走るノード。
 //
-// QueueFollowアクションで start -> end の直線(map座標)を受け取り、
-//   1. 直線に沿ってpure pursuitで走る
-//   2. 直線を中心とした幅 2*lane_half_width の通路の中で、一番近い前方の点(=前のロボット)との距離を見て
+// QueueFollowアクションで点列(map座標)を受け取り、点をつないだ折れ線を行列区間として
+//   1. 折れ線に沿ってpure pursuitで走る(急な角ではその場で旋回する)
+//   2. 折れ線を中心とした幅 2*lane_half_width の通路の中で、一番近い前方の点(=前のロボット)との距離を見て
 //      近ければ止まり、空いたら再発進する
-//   3. end に着いたら止まってアクション完了
+//   3. 最後の点に着いたら止まってアクション完了
 // を行う。通路は地図に固定しているので、機体が旋回しても通路の外の壁は無視される。
+// 通路は各頂点・終点で丸く切っているので、角の先(元の向きの延長上)にある壁なども拾わない。
 //
 // 出力はNav2のcontroller_serverと同じ cmd_vel_nav なので、velocity_smoother と collision_monitor を通る。
 // 行列走行中はwaypoint_navigatorがNav2のゴールをキャンセルしているので、出力がぶつかることはない。
@@ -26,8 +27,10 @@
 #include <tf2_ros/transform_listener.h>
 
 #include "cub_behavior_tree/action/queue_follow.hpp"
+#include "cub_behavior_tree/queue_path.hpp"
 
 using QueueFollow = cub_behavior_tree::action::QueueFollow;
+using QueuePath = cub_behavior_tree::QueuePath;
 using GoalHandle = rclcpp_action::ServerGoalHandle<QueueFollow>;
 using namespace std::chrono_literals;
 
@@ -37,7 +40,7 @@ public:
   QueueFollower()
   : Node("queue_follower")
   {
-    // 通路の半幅[m]。直線からこれ以上横にある点は無視する
+    // 通路の半幅[m]。折れ線からこれ以上横にある点は無視する
     lane_half_width_ = declare_parameter("lane_half_width", 0.4);
     // base_linkから機体前端までの距離[m]
     robot_front_offset_ = declare_parameter("robot_front_offset", 0.2);
@@ -47,15 +50,21 @@ public:
     stop_gap_ = declare_parameter("stop_gap", 0.6);
     // 止まっている時、空き距離がこれ以上になったら再発進する[m]
     resume_gap_ = declare_parameter("resume_gap", 1.0);
+    // 折れ線に沿った空き距離がこれ以下の物体は、機体からの直線距離も見て近い方を空き距離とする[m]。
+    // 角を曲がった先の物体は、折れ線に沿った距離より実際の距離の方が近いため。
+    // 大きくしすぎると、蛇行した行列で隣の列にいる人にも反応して減速する。
+    corner_gap_range_ = declare_parameter("corner_gap_range", 2.0);
     // 速度[m/s]
     max_speed_ = declare_parameter("max_speed", 0.5);
     min_speed_ = declare_parameter("min_speed", 0.1);
-    // 前の物体・endに近づいたときの減速の強さ (速度 = gain * 残り距離)
+    // 前の物体・終点に近づいたときの減速の強さ (速度 = gain * 残り距離)
     slowdown_gain_ = declare_parameter("slowdown_gain", 0.5);
     // pure pursuitの先読み距離[m]
     lookahead_distance_ = declare_parameter("lookahead_distance", 1.0);
     max_angular_speed_ = declare_parameter("max_angular_speed", 0.6);
-    // endまでの残りがこれ以下になったら到着[m]
+    // 先読み点の方向が機体の正面からこれ[rad]以上ずれていたら、前進せずその場で旋回する
+    rotate_in_place_angle_ = declare_parameter("rotate_in_place_angle", 1.0);
+    // 終点までの残りがこれ以下になったら到着[m]
     goal_tolerance_ = declare_parameter("goal_tolerance", 0.15);
     auto scan_topics = declare_parameter(
       "scan_topics", std::vector<std::string>{"/scan", "/scan_livox"});
@@ -85,18 +94,30 @@ public:
       [](std::shared_ptr<GoalHandle>) {return rclcpp_action::CancelResponse::ACCEPT;},
       [this](std::shared_ptr<GoalHandle> goal_handle) {on_new_goal(goal_handle);});
 
-    timer_ = create_wall_timer(50ms, [this]() {control_loop();});  // 20Hz
+    timer_ = create_wall_timer(
+      std::chrono::duration<double>(kControlPeriod), [this]() {control_loop();});
   }
 
 private:
+  static constexpr double kControlPeriod = 0.05;  // 20Hz
+
   void on_new_goal(std::shared_ptr<GoalHandle> goal_handle)
   {
     if (goal_) {
       finish(false, "preempted by a new goal");
     }
+    std::vector<QueuePath::Point> points;
+    for (const auto & p : goal_handle->get_goal()->path) {
+      points.push_back(QueuePath::Point{p.x, p.y});
+    }
+    path_ = QueuePath(points);
+    segment_ = 0;
+    has_detect_s_ = false;
     goal_ = goal_handle;
     waiting_ = false;
-    RCLCPP_INFO(get_logger(), "Queue follow started");
+    RCLCPP_INFO(
+      get_logger(), "Queue follow started: %zu points, %.1f m", points.size(),
+      path_.valid() ? path_.length() : 0.0);
   }
 
   void control_loop()
@@ -112,17 +133,10 @@ private:
       goal_.reset();
       return;
     }
-
-    // 直線の情報: 始点a, 単位方向ベクトル(ux, uy), 長さ
-    const auto & a = goal_->get_goal()->start;
-    const auto & b = goal_->get_goal()->end;
-    const double length = std::hypot(b.x - a.x, b.y - a.y);
-    if (length < 0.1) {
-      finish(false, "start and end are too close");
+    if (!path_.valid() || path_.length() < 0.1) {
+      finish(false, "the queue path is too short (needs 2 or more distinct points)");
       return;
     }
-    const double ux = (b.x - a.x) / length;
-    const double uy = (b.y - a.y) / length;
 
     // ロボットの位置
     geometry_msgs::msg::TransformStamped robot_tf;
@@ -137,16 +151,25 @@ private:
     const double ry = robot_tf.transform.translation.y;
     const double ryaw = tf2::getYaw(robot_tf.transform.rotation);
 
-    // 直線に沿ったロボットの位置 s (始点からの距離)
-    const double s_robot = (rx - a.x) * ux + (ry - a.y) * uy;
-    const double remaining = length - s_robot;
+    // 折れ線上のロボットの位置 s (始点からの道のり)
+    const double s_robot = path_.locate(rx, ry, segment_, lookahead_distance_ + 0.5);
+    const double remaining = path_.length() - s_robot;
     if (remaining <= goal_tolerance_) {
       finish(true, "reached the end of the queue");
       return;
     }
 
+    // 前の物体を探すときの基準位置。角の内側を通ると、近い区間が切り替わったところで s_robot が前に飛ぶ。
+    // 飛んだ分の物体を「機体より後ろ」と見なして見落とさないよう、増え方を最大速度の2倍までに抑える
+    if (!has_detect_s_) {
+      detect_s_ = s_robot;
+      has_detect_s_ = true;
+    } else {
+      detect_s_ = std::min(s_robot, detect_s_ + 2.0 * max_speed_ * kControlPeriod);
+    }
+
     // 前の物体までの空き距離 (無ければ負)
-    const double gap = find_front_gap(a, ux, uy, s_robot);
+    const double gap = find_front_gap(rx, ry, detect_s_ + robot_front_offset_);
 
     // 停止・再発進の判定 (停止と再発進で閾値を変えて、チラつかないようにしている)
     if (!waiting_ && gap >= 0.0 && gap <= stop_gap_) {
@@ -157,26 +180,38 @@ private:
       RCLCPP_INFO(get_logger(), "Resume");
     }
 
-    // 速度: 前の物体・endに近づくほど遅くする
     double v = 0.0;
+    double w = 0.0;
     if (!waiting_) {
+      // 速度: 前の物体・終点に近づくほど遅くする
       v = std::min(max_speed_, slowdown_gain_ * remaining);
       if (gap >= 0.0) {
         v = std::min(v, slowdown_gain_ * (gap - stop_gap_));
       }
       v = std::max(v, min_speed_);
-    }
 
-    // 旋回: pure pursuit。直線上で lookahead_distance 先の点を目指す
-    const double tx = a.x + ux * (s_robot + lookahead_distance_);
-    const double ty = a.y + uy * (s_robot + lookahead_distance_);
-    // 目標点をロボット座標に変換
-    const double dx = tx - rx;
-    const double dy = ty - ry;
-    const double local_x = std::cos(ryaw) * dx + std::sin(ryaw) * dy;
-    const double local_y = -std::sin(ryaw) * dx + std::cos(ryaw) * dy;
-    const double curvature = 2.0 * local_y / (local_x * local_x + local_y * local_y);
-    const double w = std::clamp(v * curvature, -max_angular_speed_, max_angular_speed_);
+      // 旋回: pure pursuit。折れ線上で lookahead_distance 先の点を目指す
+      const auto target = path_.point_at(s_robot + lookahead_distance_);
+      // 目標点をロボット座標に変換
+      const double dx = target.x - rx;
+      const double dy = target.y - ry;
+      const double local_x = std::cos(ryaw) * dx + std::sin(ryaw) * dy;
+      const double local_y = -std::sin(ryaw) * dx + std::cos(ryaw) * dy;
+      const double alpha = std::atan2(local_y, local_x);
+      if (std::fabs(alpha) > rotate_in_place_angle_) {
+        // 目標点が横・後ろにある(急な角など): 前進せずその場で旋回する
+        v = 0.0;
+        w = std::copysign(max_angular_speed_, alpha);
+      } else {
+        const double curvature = 2.0 * local_y / std::max(local_x * local_x + local_y * local_y, 1e-6);
+        w = v * curvature;
+        if (std::fabs(w) > max_angular_speed_) {
+          // 旋回が追いつかないときは、曲がり具合を保つように速度を落とす
+          v = max_angular_speed_ / std::fabs(curvature);
+          w = std::copysign(max_angular_speed_, curvature);
+        }
+      }
+    }
 
     geometry_msgs::msg::Twist cmd;
     cmd.linear.x = v;
@@ -190,13 +225,11 @@ private:
     goal_->publish_feedback(feedback);
   }
 
-  // 通路の中にあるscan点のうち、一番近い前方の点までの空き距離(機体前端から、直線に沿って)を返す。
-  // 見つからなければ -1。
+  // 通路の中にあるscan点のうち、一番近い前方の点までの空き距離(機体前端から)を返す。
+  // 前方とは、折れ線に沿った位置が s_front より先のこと。見つからなければ -1。
   // 改良案: ノイズ対策で「n点以上まとまっているもの」だけを物体とみなす、など。
-  double find_front_gap(
-    const geometry_msgs::msg::Point & a, double ux, double uy, double s_robot)
+  double find_front_gap(double rx, double ry, double s_front)
   {
-    const double s_front = s_robot + robot_front_offset_;
     double min_gap = -1.0;
 
     for (size_t k = 0; k < scans_.size(); ++k) {
@@ -223,15 +256,15 @@ private:
         const double angle = scan->angle_min + i * scan->angle_increment;
         const tf2::Vector3 p = scan_to_map * tf2::Vector3(r * std::cos(angle), r * std::sin(angle), 0.0);
 
-        // 直線に沿った位置 s と 横ずれ d
-        const double s = (p.x() - a.x) * ux + (p.y() - a.y) * uy;
-        const double d = -(p.x() - a.x) * uy + (p.y() - a.y) * ux;
-        if (std::fabs(d) > lane_half_width_) {
-          continue;  // 通路の外 (壁など)
+        // 通路の中で、折れ線に沿って s_front から detect_range 以内にある点だけを見る
+        double s = 0.0;
+        if (!path_.lane_position(p.x(), p.y(), lane_half_width_, s_front, s_front + detect_range_, s)) {
+          continue;
         }
-        const double gap = s - s_front;
-        if (gap < 0.0 || gap > detect_range_) {
-          continue;  // 機体より後ろ、または遠すぎる
+        double gap = s - s_front;
+        // 角を曲がった先の物体は、折れ線に沿った距離より実際の距離の方が近い
+        if (gap <= corner_gap_range_) {
+          gap = std::min(gap, std::max(0.0, std::hypot(p.x() - rx, p.y() - ry) - robot_front_offset_));
         }
         if (min_gap < 0.0 || gap < min_gap) {
           min_gap = gap;
@@ -262,11 +295,15 @@ private:
   }
 
   double lane_half_width_, robot_front_offset_, detect_range_;
-  double stop_gap_, resume_gap_;
+  double stop_gap_, resume_gap_, corner_gap_range_;
   double max_speed_, min_speed_, slowdown_gain_;
-  double lookahead_distance_, max_angular_speed_, goal_tolerance_;
+  double lookahead_distance_, max_angular_speed_, rotate_in_place_angle_, goal_tolerance_;
 
   std::shared_ptr<GoalHandle> goal_;  // 実行中のゴール (なければnull)
+  QueuePath path_;                    // 実行中のゴールの折れ線
+  size_t segment_{0};                 // ロボットが今いる折れ線の区間
+  double detect_s_{0.0};              // 前の物体を探すときの基準位置(折れ線上の道のり)
+  bool has_detect_s_{false};
   bool waiting_{false};               // 前の物体待ちで停止中
 
   std::shared_ptr<tf2_ros::Buffer> tf_buffer_;
