@@ -101,6 +101,8 @@
 
   <!-- pointcloud_to_laserscan用の仮想フレーム (7度上向きに傾けて地面データを除外) -->
   <link name="base_link_tilted"/>
+  <!-- Velodyne pointcloud_to_laserscan用の仮想フレーム (正面除外のため180度回転) -->
+  <link name="base_link_tilted_rear"/>
 
   <!-- 各リンクの接続 -->
   <joint name="base_to_footprint" type="fixed">
@@ -150,6 +152,12 @@
     <parent link="base_link"/>
     <child link="base_link_tilted"/>
     <origin xyz="0 0 0" rpy="0 -0.12217 0"/>
+  </joint>
+
+  <joint name="tilted_to_tilted_rear" type="fixed">
+    <parent link="base_link"/>
+    <child link="base_link_tilted_rear"/>
+    <origin xyz="0 0 0" rpy="0 0 3.14159265"/>
   </joint>
 
 </robot>

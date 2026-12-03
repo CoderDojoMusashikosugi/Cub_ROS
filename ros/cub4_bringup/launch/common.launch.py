@@ -94,12 +94,12 @@ def generate_launch_description():
             remappings=[('cloud_in', '/velodyne_points'),
                         ('scan', '/scan')],
             parameters=[{
-                'target_frame': 'base_link_tilted',
+                'target_frame': 'base_link_tilted_rear',
                 'transform_tolerance': 0.01,
                 'min_height': 0.10,
                 'max_height': 1.0,
-                'angle_min': -3.14,  # -M_PI
-                'angle_max': 3.14,  # M_PI
+                'angle_min': -2.094,  # -2*M_PI/3 (-120°: 正面±60°を除外)
+                'angle_max': 2.094,  # +2*M_PI/3 (+120°: 正面±60°を除外)
                 'angle_increment': 0.0087,  # M_PI/360.0
                 'scan_time': 0.3333,
                 'range_min': 0.1,
