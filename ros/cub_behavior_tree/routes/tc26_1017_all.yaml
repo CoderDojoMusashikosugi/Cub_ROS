@@ -23,7 +23,7 @@ waypoint_groups:
       - x: 66.4649658203125
         y: 130.77766418457031
         yaw: -0.099999986588954926
-      - x: 80.411756896972656
+      - x: 80.411756896972662
         y: 96.900146484375
         yaw: 0
   - group_name: \"tyurinjo\"
@@ -129,9 +129,9 @@ waypoint_groups:
   - group_name: Nets Shingou
     require_input: true
     waypoints:
-      - x: 324.88296508789062
-        y: 220.95755004882812
-        yaw: 0
+      - x: 325.50442504882812
+        y: 222.10768127441406
+        yaw: 0.2
   - group_name: ru-buru
     require_input: true
     waypoints:
@@ -399,7 +399,7 @@ waypoint_groups:
     waypoints:
       - x: 341.35018920898438
         y: 220.80393981933594
-        yaw: 3.1000001430511475
+        yaw: 2.5831852436065675
   - group_name: nets kaeri
     require_input: true
     waypoints:
@@ -515,7 +515,7 @@ waypoint_groups:
         y: 98.249496459960938
         yaw: -2.9831855297088623
   - group_name: goal
-    require_input: false
+    require_input: true
     waypoints:
       - x: 78.39208984375
         y: 92.312751770019531

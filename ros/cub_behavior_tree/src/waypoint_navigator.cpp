@@ -58,6 +58,17 @@ public:
     final_approach_speed_ = this->declare_parameter<double>("final_approach_speed", 0.3);
     // 最後のwaypointまでの直線距離がこの値[m]を切ったら速度を落とす
     final_approach_distance_ = this->declare_parameter<double>("final_approach_distance", 3.0);
+    // 停止地点(require_inputグループの最後のwaypoint)は、点ではなく「waypointを通りyawに垂直な直線(停止線)」に
+    // 達したら到着とする。横断歩道前の歩道際は直線で、そのどこで止まってもよいため。
+    // waypointのyawは横断する向き(歩道際に垂直)に合わせておくこと。
+    enable_stop_line_ = this->declare_parameter<bool>("enable_stop_line", true);
+    // 停止線のこの距離[m]手前に来たら到着とする。
+    // Nav2のgoal checkerのxy_goal_tolerance(waypointの半径0.3m)と同じ値にすると、
+    // 停止線がその円の手前端に接し、waypointの近くでも離れた所でも同じ深さで止まる。
+    stop_line_margin_ = this->declare_parameter<double>("stop_line_margin", 0.3);
+    // 停止線として扱う範囲。waypointから線に沿って左右この距離[m]以内。
+    // 歩道際に沿って歩いてきたときに、横断歩道から離れた場所で到着扱いになるのを防ぐ。
+    stop_line_half_width_ = this->declare_parameter<double>("stop_line_half_width", 3.0);
     speed_limit_pub_ = this->create_publisher<nav2_msgs::msg::SpeedLimit>("/speed_limit", 10);
 
     navigate_to_pose_client_ = rclcpp_action::create_client<NavigateToPose>(this, "navigate_to_pose");
@@ -101,6 +112,9 @@ private:
   double final_approach_speed_{0.3};  // require_inputグループの最後のwaypoint(停止地点)に近づいたときの速度上限[m/s]。0以下で無効。
   double final_approach_distance_{2.0}; // require_inputグループの最後のwaypoint(停止地点)までの直線距離がこの値[m]を切ったら速度を落とす
   bool final_approach_slowdown_active_{false};
+  bool enable_stop_line_{true};
+  double stop_line_margin_{0.3};
+  double stop_line_half_width_{3.0};
   rclcpp::TimerBase::SharedPtr resend_timer_;
 
   std::mutex mutex_;
@@ -153,6 +167,18 @@ private:
     }
     const WaypointGroup & group = waypoint_groups_[current_group_index_];
     return group.require_input && current_waypoint_index_ + 1 == group.waypoints.size();
+  }
+
+  // 停止地点wpを通りyawに垂直な直線(停止線)に、位置(x, y)が達しているか。
+  // 地図上で車道は横断歩道の入口以外塞いであり、その入口は停止線上にあるので、
+  // 停止地点に物があって車道へ回り込もうとしても、線を越える時点で止まる。
+  bool reached_stop_line(double x, double y, const Waypoint & wp) const
+  {
+    const double c = std::cos(wp.yaw);
+    const double s = std::sin(wp.yaw);
+    const double along = (x - wp.x) * c + (y - wp.y) * s;     // yaw方向(横断する向き)の位置。線上で0
+    const double lateral = -(x - wp.x) * s + (y - wp.y) * c;  // 線に沿った方向の位置
+    return along >= -stop_line_margin_ && std::abs(lateral) <= stop_line_half_width_;
   }
 
   // controller_serverの速度上限を設定する。limit<=0で上限解除。
@@ -444,6 +470,23 @@ private:
       return;
     }
 
+    // 停止地点: 停止線に達したら、Nav2の到達判定を待たずにゴールをキャンセルして入力待ちにする
+    if (enable_stop_line_ && is_final_waypoint()) {
+      const auto & p = feedback->current_pose.pose.position;
+      if (reached_stop_line(p.x, p.y, wp)) {
+        RCLCPP_INFO(
+          this->get_logger(),
+          "Reached the stop line of group '%s' (%.2f m from the waypoint); stopping.",
+          current_group.group_name.c_str(), dist);
+        // キャンセルしたゴールのコールバックは通し番号で無視する
+        ++goal_seq_;
+        navigate_to_pose_client_->async_cancel_all_goals();
+        current_waypoint_index_++;
+        send_next_goal();  // require_inputグループなので入力待ちになる
+        return;
+      }
+    }
+
     // 停止地点: 近づいたら速度を落とす
     if (final_approach_slowdown_active_ || final_approach_speed_ <= 0.0 || !is_final_waypoint()) {
       return;
@@ -564,6 +607,13 @@ private:
       const double dx = tf.transform.translation.x - wp.x;
       const double dy = tf.transform.translation.y - wp.y;
       const double dist = std::hypot(dx, dy);
+
+      // 停止線に達していれば到着扱いで、再送しない
+      if (enable_stop_line_ &&
+        reached_stop_line(tf.transform.translation.x, tf.transform.translation.y, wp))
+      {
+        return ResendDecision::None;
+      }
 
       if (dist > 2.0) {
         RCLCPP_WARN(

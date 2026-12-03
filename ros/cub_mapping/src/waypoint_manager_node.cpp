@@ -27,6 +27,10 @@ WaypointManagerNode::WaypointManagerNode()
   this->declare_parameter("auto_save", false);
   this->declare_parameter("show_waypoint_numbers", true);
   this->declare_parameter("show_connections", true);
+  // 停止線の表示。範囲は cub_behavior_tree の waypoint_navigator の同名パラメータと値を合わせること。
+  this->declare_parameter("show_stop_lines", true);
+  this->declare_parameter("stop_line_margin", 0.3);
+  this->declare_parameter("stop_line_half_width", 3.0);
 
   // Get parameters
   waypoint_file_path_ = this->get_parameter("waypoint_file").as_string();
@@ -35,6 +39,9 @@ WaypointManagerNode::WaypointManagerNode()
   auto_save_ = this->get_parameter("auto_save").as_bool();
   show_waypoint_numbers_ = this->get_parameter("show_waypoint_numbers").as_bool();
   show_connections_ = this->get_parameter("show_connections").as_bool();
+  show_stop_lines_ = this->get_parameter("show_stop_lines").as_bool();
+  stop_line_margin_ = this->get_parameter("stop_line_margin").as_double();
+  stop_line_half_width_ = this->get_parameter("stop_line_half_width").as_double();
 
   // Create services
   add_waypoint_service_ = this->create_service<srv::AddWaypoint>(
@@ -703,6 +710,44 @@ void WaypointManagerNode::publishWaypointMarkers()
       }
 
       marker_array.markers.push_back(line_marker);
+    }
+
+    // require_inputグループの最後のwaypoint(停止地点)に停止線(赤)を表示する。
+    // 停止線はwaypointを通りyawに垂直な線分で、waypoint_navigator の reached_stop_line と同じ定義。
+    // 行列グループ(queue: true, 2点以上)の最後はqueue_followerが走るので停止線は使わない。
+    if (show_stop_lines_ && group.require_input && !group.waypoints.empty() &&
+      !(group.queue && group.waypoints.size() >= 2))
+    {
+      const auto& wp = group.waypoints.back();
+      const double c = std::cos(wp.yaw);
+      const double s = std::sin(wp.yaw);
+      // 到着判定はstop_line_marginだけ手前で行うので、線もその分手前に描く
+      const double cx = wp.x - stop_line_margin_ * c;
+      const double cy = wp.y - stop_line_margin_ * s;
+
+      visualization_msgs::msg::Marker stop_line_marker;
+      stop_line_marker.header.frame_id = frame_id_;
+      stop_line_marker.header.stamp = this->now();
+      stop_line_marker.ns = "stop_lines";
+      stop_line_marker.id = marker_id++;
+      stop_line_marker.type = visualization_msgs::msg::Marker::LINE_LIST;
+      stop_line_marker.action = visualization_msgs::msg::Marker::ADD;
+      stop_line_marker.pose.orientation.w = 1.0;
+      stop_line_marker.scale.x = 0.1;  // Line width
+      stop_line_marker.color.r = 1.0;
+      stop_line_marker.color.g = 0.0;
+      stop_line_marker.color.b = 0.0;
+      stop_line_marker.color.a = 1.0;
+
+      geometry_msgs::msg::Point p1, p2;
+      p1.x = cx + stop_line_half_width_ * s;
+      p1.y = cy - stop_line_half_width_ * c;
+      p2.x = cx - stop_line_half_width_ * s;
+      p2.y = cy + stop_line_half_width_ * c;
+      stop_line_marker.points.push_back(p1);
+      stop_line_marker.points.push_back(p2);
+
+      marker_array.markers.push_back(stop_line_marker);
     }
   }
 
