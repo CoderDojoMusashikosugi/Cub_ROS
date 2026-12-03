@@ -96,14 +96,14 @@ def generate_launch_description():
             parameters=[{
                 'target_frame': 'base_link_tilted_rear',
                 'transform_tolerance': 0.01,
-                'min_height': 0.10,
+                'min_height': 0.20,
                 'max_height': 1.0,
                 'angle_min': -2.094,  # -2*M_PI/3 (-120°: 正面±60°を除外)
                 'angle_max': 2.094,  # +2*M_PI/3 (+120°: 正面±60°を除外)
                 'angle_increment': 0.0087,  # M_PI/360.0
                 'scan_time': 0.3333,
                 'range_min': 0.1,
-                'range_max': 30.0,
+                'range_max': 15.0,
                 'use_inf': True,
                 'inf_epsilon': 1.0
             }],
@@ -126,7 +126,7 @@ def generate_launch_description():
                 'angle_increment': 0.0087,  # M_PI/360.0
                 'scan_time': 0.1,  # MID360 publish_freq 10Hz
                 'range_min': 0.1,  # 車体の写り込みがあれば大きくする
-                'range_max': 30.0,
+                'range_max': 15.0,
                 'use_inf': True,
                 'inf_epsilon': 1.0
             }],
