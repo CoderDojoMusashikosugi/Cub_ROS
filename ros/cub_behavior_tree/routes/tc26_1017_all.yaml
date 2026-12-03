@@ -107,9 +107,8 @@ waypoint_groups:
       - x: 316.7017822265625
         y: 139.96986389160156
         yaw: 1.4000000953674316
-  - group_name: Nets gyoretsu
-    require_input: true
-    queue: true
+  - group_name: Nets gyoretsu mae
+    require_input: false
     waypoints:
       - x: 318.4908447265625
         y: 153.77903747558594
@@ -120,6 +119,10 @@ waypoint_groups:
       - x: 321.73397827148438
         y: 189.226318359375
         yaw: 1.600000262260437
+  - group_name: Nets gyoretsu
+    require_input: true
+    queue: true
+    waypoints:
       - x: 323.83163452148438
         y: 210.01113891601562
         yaw: 1.600000262260437
@@ -324,9 +327,8 @@ waypoint_groups:
       - x: 526.22686767578125
         y: 150.52757263183594
         yaw: 1.5000001192092896
-  - group_name: nextage gyoretsu
-    require_input: true
-    queue: true
+  - group_name: nextage gyoretsu mae
+    require_input: false
     waypoints:
       - x: 531.6895751953125
         y: 164.87423706054688
@@ -388,12 +390,19 @@ waypoint_groups:
       - x: 374.75839233398438
         y: 226.18904113769531
         yaw: -3.0831851959228516
+  - group_name: nextage gyoretsu
+    require_input: true
+    queue: true
+    waypoints:
       - x: 365.28765869140625
         y: 226.82974243164062
         yaw: -3.0831854343414307
-      - x: 355.63458251953125
-        y: 227.3533935546875
-        yaw: -3.0831854343414307
+      - x: 357.585
+        y: 227.283
+        yaw: -3.136
+      - x: 355.696
+        y: 228.263
+        yaw: 2.937
   - group_name: nextage shingou
     require_input: true
     waypoints:
