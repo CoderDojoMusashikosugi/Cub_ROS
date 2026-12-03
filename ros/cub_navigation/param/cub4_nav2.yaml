@@ -219,6 +219,7 @@ global_costmap:
           max_obstacle_height: 2.0
           clearing: True
           marking: True
+          inf_is_valid: True
           data_type: "LaserScan"
           raytrace_max_range: 10.0
           raytrace_min_range: 0.0
@@ -230,6 +231,7 @@ global_costmap:
           max_obstacle_height: 2.0
           clearing: True
           marking: True
+          inf_is_valid: True
           data_type: "LaserScan"
           raytrace_max_range: 10.0
           raytrace_min_range: 0.0
@@ -302,6 +304,7 @@ local_costmap:
           max_obstacle_height: 2.0
           clearing: True
           marking: True
+          inf_is_valid: True
           data_type: "LaserScan"
           raytrace_max_range: 3.0
           raytrace_min_range: 0.0
@@ -313,6 +316,7 @@ local_costmap:
           max_obstacle_height: 2.0
           clearing: True
           marking: True
+          inf_is_valid: True
           data_type: "LaserScan"
           raytrace_max_range: 3.0
           raytrace_min_range: 0.0
