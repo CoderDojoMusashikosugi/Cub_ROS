@@ -6,8 +6,12 @@
 
 出力:
     - トピックごとの通常の周期（中央値）と、途切れた区間（bag 先頭からの秒・時刻・長さ）
-    - /wheel_positions のうち、値が他の車輪と重複していて wheel_odometry が不正と判断する区間
+    - /wheel_positions のうち、data[0]・data[1] が他の要素と同じ値で wheel_odometry（cub4）が
+      不正と判断する区間（4 要素のときだけ。mcub 系は 2 要素なので判定しない）
     - /mros_debug_topic（M5Atom のエラー文）を時刻つきで
+
+時刻は rosbag2 recorder が受け取った時刻。micro-ROS Agent から recorder までで
+落ちたメッセージも途切れとして数える。
 
 ROS が無い環境では `python3 find_topic_gaps.py --self-test` で判定ロジックだけ確かめられる。
 """
@@ -23,6 +27,7 @@ WATCHED_TOPICS = (
     "/mros_debug_topic",  # M5Atom のエラー文（DDSM210 の読み出し失敗など）
     "/imu/data_raw",      # EKF の yaw の元
     "/velodyne_points",   # NDT の入力
+    "/livox/livox/lidar",
     "/um982_node/fix",
     "/um982_node/fix_secondary",
 )
@@ -32,9 +37,9 @@ NANOSECONDS_PER_SECOND = 1e9
 
 
 def find_gaps(timestamps_seconds, gap_factor, minimum_gap_seconds):
-    """通常周期（中央値）の gap_factor 倍以上、かつ minimum_gap_seconds 以上空いた区間を返す。"""
+    """通常周期（中央値）の gap_factor 倍以上、かつ minimum_gap_seconds 以上空いた区間と、そのしきい値を返す。"""
     if len(timestamps_seconds) < 3:
-        return None, []
+        return None, None, []
     intervals = [later - earlier for earlier, later in zip(timestamps_seconds, timestamps_seconds[1:])]
     typical_interval = statistics.median(intervals)
     threshold = max(typical_interval * gap_factor, minimum_gap_seconds)
@@ -43,15 +48,14 @@ def find_gaps(timestamps_seconds, gap_factor, minimum_gap_seconds):
         for earlier, later in zip(timestamps_seconds, timestamps_seconds[1:])
         if later - earlier >= threshold
     ]
-    return typical_interval, gaps
+    return typical_interval, threshold, gaps
 
 
 def has_duplicated_wheel_value(values):
-    """wheel_odometry の isElementInVector と同じ判定: 前輪の値が他の要素と重複していたら不正。"""
+    """wheel_odometry(cub4) の isElementInVector と同じ判定: data[0]・data[1] が他の要素と重複していたら不正。"""
     if len(values) < 4:
         return False
-    left_front, right_front = values[0], values[1]
-    return values.count(left_front) >= 2 or values.count(right_front) >= 2
+    return values.count(values[0]) >= 2 or values.count(values[1]) >= 2
 
 
 def merge_into_ranges(timestamps_seconds, join_within_seconds=0.5):
@@ -84,6 +88,8 @@ def read_bag(bag_path):
     )
     available_topics = {metadata.name for metadata in reader.get_all_topics_and_types()}
     timestamps_by_topic = {topic: [] for topic in WATCHED_TOPICS if topic in available_topics}
+    # カメラ画像など対象外の大きなメッセージを Python まで読まない
+    reader.set_filter(rosbag2_py.StorageFilter(topics=list(timestamps_by_topic)))
     invalid_wheel_timestamps = []
     debug_messages = []
     while reader.has_next():
@@ -118,20 +124,20 @@ def report(bag_path, gap_factor, minimum_gap_seconds):
         if topic in EVENT_TOPICS:
             continue
         print(f"\n== {topic}  {len(timestamps)} 件")
-        typical_interval, gaps = find_gaps(timestamps, gap_factor, minimum_gap_seconds)
+        typical_interval, threshold, gaps = find_gaps(timestamps, gap_factor, minimum_gap_seconds)
         if typical_interval is None:
             print("   件数が少なすぎて判定できません")
             continue
         print(f"   通常の周期 {typical_interval * 1000:.1f} ms、途切れ {len(gaps)} 回")
-        if timestamps[0] - bag_start >= minimum_gap_seconds:
+        if timestamps[0] - bag_start >= threshold:
             print(f"   bag 開始から {timestamps[0] - bag_start:.3f}s 出ていない")
         for gap_start, gap_end in gaps:
             print(f"   {format_time(gap_start, bag_start)} 〜 {format_time(gap_end, bag_start)}  {gap_end - gap_start:.3f}s 出ていない")
-        if bag_end - timestamps[-1] >= minimum_gap_seconds:
+        if bag_end - timestamps[-1] >= threshold:
             print(f"   {format_time(timestamps[-1], bag_start)} 以降、bag の終わりまで出ていない")
 
     if "/wheel_positions" in timestamps_by_topic:
-        print(f"\n== /wheel_positions の不正値（他の車輪と同じ値）  {len(invalid_wheel_timestamps)} 件")
+        print(f"\n== /wheel_positions の不正値（data[0]・data[1] が他と同じ値。4 要素の cub4 のときだけ判定）  {len(invalid_wheel_timestamps)} 件")
         for range_start, range_end, count in merge_into_ranges(invalid_wheel_timestamps):
             print(f"   {format_time(range_start, bag_start)} 〜 {format_time(range_end, bag_start)}  {count} 件")
 
@@ -144,12 +150,15 @@ def report(bag_path, gap_factor, minimum_gap_seconds):
 def self_test():
     regular = [index * 0.02 for index in range(100)]
     with_gap = regular[:50] + [time + 1.5 for time in regular[50:]]
-    typical_interval, gaps = find_gaps(with_gap, gap_factor=5, minimum_gap_seconds=0.3)
-    assert abs(typical_interval - 0.02) < 1e-9
+    typical_interval, threshold, gaps = find_gaps(with_gap, gap_factor=5, minimum_gap_seconds=0.3)
+    assert abs(typical_interval - 0.02) < 1e-9 and threshold == 0.3
     assert len(gaps) == 1 and abs((gaps[0][1] - gaps[0][0]) - 1.52) < 1e-9
-    assert find_gaps(regular, 5, 0.3)[1] == []
+    assert find_gaps(regular, 5, 0.3)[2] == []
+    slow = [float(index) for index in range(10)]  # 1 Hz のトピックはしきい値が 5 秒になる
+    assert find_gaps(slow, 5, 0.3)[1] == 5.0
     assert has_duplicated_wheel_value([10, 20, 10, 30])
     assert not has_duplicated_wheel_value([10, 20, 30, 40])
+    assert not has_duplicated_wheel_value([10, 10])  # mcub 系の 2 要素は判定しない
     assert merge_into_ranges([1.0, 1.1, 1.2, 5.0]) == [(1.0, 1.2, 3), (5.0, 5.0, 1)]
     print("self-test ok")
 
