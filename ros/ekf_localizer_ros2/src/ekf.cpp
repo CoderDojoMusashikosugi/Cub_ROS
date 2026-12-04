@@ -749,13 +749,6 @@ bool EKF::check_mahalanobis_distance(geometry_msgs::msg::PoseStamped ekf_pose, g
 {
 	std::cout << "CHECK distance" << std::endl;
 
-	// 共分散行列が逆行列可能かチェック
-	double det = P_.determinant();
-	if (std::abs(det) < 1e-12) {
-		std::cout << "Covariance matrix is singular, accepting measurement" << std::endl;
-		return true; // 共分散が特異の場合は測定値を受け入れ
-	}
-
 	Eigen::VectorXd ndt_eigen = Eigen::VectorXd::Zero(3);
 	Eigen::VectorXd ekf_eigen = Eigen::VectorXd::Zero(3);
   	const double ndt_yaw = tf2::getYaw(ndt_pose.pose.orientation);
@@ -1339,12 +1332,24 @@ void EKF::measurement_update_gps()
         P_ = INIT_SIGMA_ * Eigen::MatrixXd::Identity(STATE_SIZE_, STATE_SIZE_);
         P_pos = P_.block<2,2>(0,0);
     }
-    double det = P_pos.determinant();
+
+    // Observation noise covariance R (use GPS covariance)
+    Eigen::MatrixXd R(2, 2);
+    R << gps_pose_.pose.covariance[0], gps_pose_.pose.covariance[1],
+         gps_pose_.pose.covariance[6], gps_pose_.pose.covariance[7];
     
-    if(std::isfinite(det) && std::abs(det) > 1e-12) {
+    // Add minimum variance if GPS covariance is too small or invalid
+    if(!std::isfinite(R(0,0)) || R(0,0) < 1e-6) R(0,0) = SIGMA_GPS_ * SIGMA_GPS_;
+    if(!std::isfinite(R(1,1)) || R(1,1) < 1e-6) R(1,1) = SIGMA_GPS_ * SIGMA_GPS_;
+    if(!std::isfinite(R(0,1))) R(0,1) = 0.0;
+    if(!std::isfinite(R(1,0))) R(1,0) = 0.0;
+    
+    // イノベーション共分散 S = P_pos + R で評価する（Rを足すので常に正則）
+    const Eigen::MatrixXd innovation_covariance = P_pos + R;
+    {
         try {
-            Eigen::MatrixXd P_pos_inv = P_pos.inverse();
-            double mahalanobis_dist = std::sqrt(diff.transpose() * P_pos_inv * diff);
+            Eigen::MatrixXd innovation_covariance_inverse = innovation_covariance.inverse();
+            double mahalanobis_dist = std::sqrt(diff.transpose() * innovation_covariance_inverse * diff);
             
             std::cout << "[DEBUG] GPS Mahalanobis distance: " << std::fixed 
                       << std::setprecision(3) << mahalanobis_dist << std::endl;
@@ -1376,17 +1381,6 @@ void EKF::measurement_update_gps()
     
     // Innovation Y
     Eigen::VectorXd Y = Z - H * X_;
-    
-    // Observation noise covariance R (use GPS covariance)
-    Eigen::MatrixXd R(2, 2);
-    R << gps_pose_.pose.covariance[0], gps_pose_.pose.covariance[1],
-         gps_pose_.pose.covariance[6], gps_pose_.pose.covariance[7];
-    
-    // Add minimum variance if GPS covariance is too small or invalid
-    if(!std::isfinite(R(0,0)) || R(0,0) < 1e-6) R(0,0) = SIGMA_GPS_ * SIGMA_GPS_;
-    if(!std::isfinite(R(1,1)) || R(1,1) < 1e-6) R(1,1) = SIGMA_GPS_ * SIGMA_GPS_;
-    if(!std::isfinite(R(0,1))) R(0,1) = 0.0;
-    if(!std::isfinite(R(1,0))) R(1,0) = 0.0;
     
     // Innovation covariance S
     Eigen::MatrixXd S = H * P_ * H.transpose() + R;
