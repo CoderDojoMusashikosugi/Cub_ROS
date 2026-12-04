@@ -246,7 +246,7 @@ void debug_message(const char* format, ...) {
   debug_msg.data.data = message_buffer;
   debug_msg.data.size = strlen(message_buffer);
   debug_msg.data.capacity = sizeof(message_buffer);
-  RCCHECK(rcl_publish(&debug_publisher, &debug_msg, NULL));
+  RCSOFTCHECK(rcl_publish(&debug_publisher, &debug_msg, NULL));
   #endif
 }
 
@@ -684,7 +684,7 @@ void wh_pos_timer_callback() {
 #endif
 
   // メッセージのパブリッシュ
-  RCCHECK(rcl_publish(&wh_pos_publisher, &wheel_positions_msg, NULL));
+  RCSOFTCHECK(rcl_publish(&wh_pos_publisher, &wheel_positions_msg, NULL));
 }
 
 void control_motor(const geometry_msgs__msg__Twist* arg_twist) {
@@ -1020,20 +1020,20 @@ void destroy_entities() {
   rmw_context_t* rmw_context = rcl_context_get_rmw_context(&support.context);
   (void)rmw_uros_set_context_entity_destroy_session_timeout(rmw_context, 0);
 
-  RCCHECK(rcl_publisher_fini(&debug_publisher, &node));
+  RCSOFTCHECK(rcl_publisher_fini(&debug_publisher, &node));
 #ifdef CUB_TARGET_MCUB
-  RCCHECK(rcl_publisher_fini(&imu_publisher, &node));
+  RCSOFTCHECK(rcl_publisher_fini(&imu_publisher, &node));
 #endif
-  RCCHECK(rcl_publisher_fini(&wh_pos_publisher, &node));
-  RCCHECK(rcl_publisher_fini(&proceed_publisher, &node));
-  RCCHECK(rcl_subscription_fini(&subscriber, &node));
+  RCSOFTCHECK(rcl_publisher_fini(&wh_pos_publisher, &node));
+  RCSOFTCHECK(rcl_publisher_fini(&proceed_publisher, &node));
+  RCSOFTCHECK(rcl_subscription_fini(&subscriber, &node));
 #ifdef CUB_TARGET_MCUB
-  RCCHECK(rcl_timer_fini(&imu_timer));
+  RCSOFTCHECK(rcl_timer_fini(&imu_timer));
 #endif
-  RCCHECK(rclc_executor_fini(&executor));
-  RCCHECK(rcl_node_fini(&node));
-  RCCHECK(rclc_support_fini(&support));
-  RCCHECK(rcl_init_options_fini(&init_options));
+  RCSOFTCHECK(rclc_executor_fini(&executor));
+  RCSOFTCHECK(rcl_node_fini(&node));
+  RCSOFTCHECK(rclc_support_fini(&support));
+  RCSOFTCHECK(rcl_init_options_fini(&init_options));
 }
 
 void setup() {
