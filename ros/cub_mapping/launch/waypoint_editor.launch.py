@@ -30,7 +30,7 @@ def generate_launch_description():
 
     pcd_file_arg = DeclareLaunchArgument(
         'pcd_file',
-        default_value='/home/cub/maps/1017_02/1017_mid360_0_1.pcd',
+        default_value='/home/cub/maps/1017_02/clean_map_0_1.pcd',
         description='Optional: Path to PCD file for 3D visualization'
     )
 

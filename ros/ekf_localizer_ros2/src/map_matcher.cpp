@@ -110,7 +110,15 @@ MapMatcher::~MapMatcher(){}
 void MapMatcher::reset_ndt()
 {
 	try {
-		ndt_.reset();
+		const cudaError_t cuda_err = cudaPeekAtLastError();
+		if (cuda_err != cudaSuccess) {
+			// スティッキーなCUDAエラー時はデストラクタのcudaFreeがnoexcept違反でstd::terminate()するため、
+			// デストラクタを呼ばずに解放をスキップし、cudaDeviceReset()でGPUコンテキストごと破棄する
+			RCLCPP_WARN(this->get_logger(), "CUDA error state detected (%s); releasing NDTCuda before cudaDeviceReset()", cudaGetErrorString(cuda_err));
+			ndt_.release();
+		} else {
+			ndt_.reset();
+		}
 		map_local_pcl_.reset();
 		has_local_map_ = false;
 		local_map_center_ = Eigen::Vector3d::Zero();

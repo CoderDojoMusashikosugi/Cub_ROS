@@ -150,6 +150,7 @@ bool ddsm_position_error_reported = false;
 
 // Mutexの宣言
 volatile SemaphoreHandle_t mutex;
+volatile SemaphoreHandle_t uros_mutex;
 // タイマーのハンドル
 TimerHandle_t motorControlTimer;
 
@@ -246,7 +247,7 @@ void debug_message(const char* format, ...) {
   debug_msg.data.data = message_buffer;
   debug_msg.data.size = strlen(message_buffer);
   debug_msg.data.capacity = sizeof(message_buffer);
-  RCCHECK(rcl_publish(&debug_publisher, &debug_msg, NULL));
+  RCSOFTCHECK(rcl_publish(&debug_publisher, &debug_msg, NULL));
   #endif
 }
 
@@ -278,23 +279,69 @@ void imu_timer_callback(rcl_timer_t * imu_timer, int64_t last_call_time) {
 #endif
 
 #ifdef CUB_TARGET_CUB4
+// RS485半二重通信で1台分のモーター制御コマンドを送信し、CRC8とIDを検証して応答を受信する
+bool control_motor_verified(int16_t speed, uint8_t motor_id, uint8_t acce, uint8_t brake_p, Receiver* receiver) {
+  uint8_t tx[10];
+  uint16_t raw_speed = static_cast<uint16_t>(speed);
+  tx[0] = motor_id;
+  tx[1] = 0x64;
+  tx[2] = raw_speed >> 8;
+  tx[3] = raw_speed & 0x00FF;
+  tx[4] = 0;
+  tx[5] = 0;
+  tx[6] = acce;
+  tx[7] = brake_p;
+  tx[8] = 0;
+  tx[9] = motor_handler.CRC8_Table(tx, 9);
+
+  for (int attempt = 0; attempt < 2; ++attempt) {
+    // 送信前に残留ゴミバイトをクリアしてフレームずれを防ぐ
+    while (Serial2.available() > 0) {
+      Serial2.read();
+    }
+
+    Serial2.write(tx, sizeof(tx));
+    Serial2.flush();
+
+    uint8_t rx[10];
+    size_t idx = 0;
+    const unsigned long start_us = micros();
+    // 115200bpsで10バイト応答は通常2~3ms程度で完了するため、最大6ms待機
+    while (idx < sizeof(rx) && (micros() - start_us) < 6000) {
+      if (Serial2.available() > 0) {
+        rx[idx++] = static_cast<uint8_t>(Serial2.read());
+      } else {
+        delayMicroseconds(100);
+      }
+    }
+
+    if (idx == sizeof(rx)) {
+      const uint8_t expected_crc = motor_handler.CRC8_Table(rx, 9);
+      const uint16_t pos = (static_cast<uint16_t>(rx[6]) << 8) | rx[7];
+      if (rx[0] == motor_id && rx[9] == expected_crc && pos <= static_cast<uint16_t>(POS_MAX)) {
+        receiver->ID = rx[0];
+        receiver->BMode = rx[1];
+        receiver->ECurru = (static_cast<uint16_t>(rx[2]) << 8) | rx[3];
+        receiver->BSpeed = static_cast<int16_t>((static_cast<uint16_t>(rx[4]) << 8) | rx[5]);
+        receiver->Position = pos;
+        receiver->ErrCode = rx[8];
+        return true;
+      }
+    }
+    // リトライ前にバスが落ち着くのを少し待つ
+    delayMicroseconds(500);
+  }
+  return false;
+}
+
 void motor_exec(){
   if (xSemaphoreTake(mutex, pdMS_TO_TICKS(100))) {
     for(int i=0;i<4;i++){
-      motor_handler.Control_Motor(Speed[i], i+1, Acce, brake, &Receiv[i]);//スピード0：モーター停止
-      // debug_message("i = %d send speed %d receiver id %d temp %d err %d", i, Speed[i], Receiv.ID, Receiv.Temp, Receiv.ErrCode);
-      vTaskDelay(5 / portTICK_PERIOD_MS);//1回の通信ごとに5msのWaitが必要（RS485の半二重通信の問題と思われる） 
-
-      uint8_t motor_id = i + 1;
-      if (motor_id - Receiv[i].ID == 1 || motor_id - Receiv[i].ID == -3) {
-        // 例えばモーターのIDが2に対してControl_Motor掛けたら、Receiv[2-1].IDが帰ってくるはずが何故か一つ前のID:1のデータが帰ってくる。1のときは4。
-        // この状態で一年以上運用出来てた実績はあるのでこれはもう正常な状態とする。
-        // で、さらにエラーとして上記の条件から外れる場合もあって、それは異常として値を読み飛ばす。
-        switch (i)
+      const uint8_t motor_id = i + 1;
+      if (control_motor_verified(Speed[i], motor_id, Acce, brake, &Receiv[i])) {
+        // Speed[0]:right_front(ID1), Speed[1]:left_front(ID2), Speed[2]:right_rear(ID3), Speed[3]:left_rear(ID4)
+        switch (motor_id)
         {
-        case 0:
-          rear_left_wheel_position = Receiv[i].Position;
-          break;
         case 1:
           front_right_wheel_position = Receiv[i].Position;
           break;
@@ -304,10 +351,15 @@ void motor_exec(){
         case 3:
           rear_right_wheel_position = Receiv[i].Position;
           break;
+        case 4:
+          rear_left_wheel_position = Receiv[i].Position;
+          break;
         default:
           break;
         }
       }
+      // RS485半二重のバス切替マージン
+      delayMicroseconds(500);
     }
     xSemaphoreGive(mutex);
   }
@@ -684,7 +736,19 @@ void wh_pos_timer_callback() {
 #endif
 
   // メッセージのパブリッシュ
-  RCCHECK(rcl_publish(&wh_pos_publisher, &wheel_positions_msg, NULL));
+  // 失敗しても待たない（モータータスクを止めないため）。失敗中は LED 24 を赤にし、loop() の定期 show で表示する
+  rcl_ret_t wheel_positions_publish_result = RCL_RET_ERROR;
+  if (xSemaphoreTake(uros_mutex, pdMS_TO_TICKS(20))) {
+    if (uros_state == AGENT_CONNECTED) {
+      wheel_positions_publish_result = rcl_publish(&wh_pos_publisher, &wheel_positions_msg, NULL);
+    }
+    xSemaphoreGive(uros_mutex);
+  }
+#if defined(CUB_TARGET_CUB4) || defined(CUB_TARGET_MCUB)
+  leds[24] = (wheel_positions_publish_result == RCL_RET_OK) ? CRGB::Black : CRGB::Red;
+#else
+  (void)wheel_positions_publish_result;
+#endif
 }
 
 void control_motor(const geometry_msgs__msg__Twist* arg_twist) {
@@ -815,7 +879,6 @@ void twist_callback(const void * msgin)
 {
   if (msgin == NULL) return;
   prev_msg_time = millis();
-  delay(100);
 }
 
 void motor_control_loop(void *pvParameters = nullptr) 
@@ -824,13 +887,12 @@ void motor_control_loop(void *pvParameters = nullptr)
   attachInterrupt(EMERGENCY_MONITOR, set_emergency, RISING);
 #endif
   // attachInterrupt(DISPLAY_SWITCH, set_pushed, FALLING);
+  TickType_t xLastWakeTime = xTaskGetTickCount();
+  const TickType_t xFrequency = pdMS_TO_TICKS(50);  // 20Hz固定周期
   while(1) {
     switch (robo_mode)
     {
     case IDLE:
-  #ifdef CUB_TARGET_CUB4
-      motor_stop();
-  #endif
       send_twist_msg = vehicle_stop_msg();
       break;
     case REMOTE_CTRL:
@@ -839,12 +901,9 @@ void motor_control_loop(void *pvParameters = nullptr)
     case AUTONOMOUS:
       if (millis() - prev_msg_time > 3000) {
         robo_mode = IDLE;
-  #ifdef CUB_TARGET_CUB4
-        motor_stop();
-  #endif
         subscribe_twist_msg = vehicle_stop_msg();
       }
-        send_twist_msg = subscribe_twist_msg;
+      send_twist_msg = subscribe_twist_msg;
       break;
     case EMERGENCY:
   #ifdef CUB_TARGET_CUB4
@@ -855,16 +914,13 @@ void motor_control_loop(void *pvParameters = nullptr)
       send_twist_msg = vehicle_stop_msg();
       break;
     default:
-  #ifdef CUB_TARGET_CUB4
-      motor_stop();
-  #endif
       send_twist_msg = vehicle_stop_msg();
       break;
     }
     
     control_motor(&send_twist_msg);
     
-    delay(30);
+    vTaskDelayUntil(&xLastWakeTime, xFrequency);
   }
 }
 
@@ -1020,20 +1076,20 @@ void destroy_entities() {
   rmw_context_t* rmw_context = rcl_context_get_rmw_context(&support.context);
   (void)rmw_uros_set_context_entity_destroy_session_timeout(rmw_context, 0);
 
-  RCCHECK(rcl_publisher_fini(&debug_publisher, &node));
+  RCSOFTCHECK(rcl_publisher_fini(&debug_publisher, &node));
 #ifdef CUB_TARGET_MCUB
-  RCCHECK(rcl_publisher_fini(&imu_publisher, &node));
+  RCSOFTCHECK(rcl_publisher_fini(&imu_publisher, &node));
 #endif
-  RCCHECK(rcl_publisher_fini(&wh_pos_publisher, &node));
-  RCCHECK(rcl_publisher_fini(&proceed_publisher, &node));
-  RCCHECK(rcl_subscription_fini(&subscriber, &node));
+  RCSOFTCHECK(rcl_publisher_fini(&wh_pos_publisher, &node));
+  RCSOFTCHECK(rcl_publisher_fini(&proceed_publisher, &node));
+  RCSOFTCHECK(rcl_subscription_fini(&subscriber, &node));
 #ifdef CUB_TARGET_MCUB
-  RCCHECK(rcl_timer_fini(&imu_timer));
+  RCSOFTCHECK(rcl_timer_fini(&imu_timer));
 #endif
-  RCCHECK(rclc_executor_fini(&executor));
-  RCCHECK(rcl_node_fini(&node));
-  RCCHECK(rclc_support_fini(&support));
-  RCCHECK(rcl_init_options_fini(&init_options));
+  RCSOFTCHECK(rclc_executor_fini(&executor));
+  RCSOFTCHECK(rcl_node_fini(&node));
+  RCSOFTCHECK(rclc_support_fini(&support));
+  RCSOFTCHECK(rcl_init_options_fini(&init_options));
 }
 
 void setup() {
@@ -1051,6 +1107,7 @@ void setup() {
 #endif
 
   mutex = xSemaphoreCreateMutex();
+  uros_mutex = xSemaphoreCreateMutex();
 
   // Configure serial transport
   Serial.begin(115200);
@@ -1158,28 +1215,41 @@ void loop() {
   switch (uros_state) {
     case WAITING_AGENT:
       EXECUTE_EVERY_N_MS(500,
-                         uros_state = (RMW_RET_OK == rmw_uros_ping_agent(100, 1))
-                                     ? AGENT_AVAILABLE
-                                     : WAITING_AGENT;);
+                         if (xSemaphoreTake(uros_mutex, pdMS_TO_TICKS(100))) {
+                           uros_state = (RMW_RET_OK == rmw_uros_ping_agent(100, 1))
+                                       ? AGENT_AVAILABLE
+                                       : WAITING_AGENT;
+                           xSemaphoreGive(uros_mutex);
+                         });
       break;
     case AGENT_AVAILABLE:
-      uros_state = (true == create_entities()) ? AGENT_CONNECTED : WAITING_AGENT;
-      if (uros_state == WAITING_AGENT) {
-        destroy_entities();
-      };
+      if (xSemaphoreTake(uros_mutex, pdMS_TO_TICKS(500))) {
+        uros_state = (true == create_entities()) ? AGENT_CONNECTED : WAITING_AGENT;
+        if (uros_state == WAITING_AGENT) {
+          destroy_entities();
+        }
+        xSemaphoreGive(uros_mutex);
+      }
       break;
     case AGENT_CONNECTED:
-      EXECUTE_EVERY_N_MS(200,
-                         uros_state = (RMW_RET_OK == rmw_uros_ping_agent(100, 3))
-                                     ? AGENT_CONNECTED
-                                     : AGENT_DISCONNECTED;);
-      if (uros_state == AGENT_CONNECTED) {
-        RCSOFTCHECK(rclc_executor_spin_some(&executor, RCL_MS_TO_NS(100)));
+      EXECUTE_EVERY_N_MS(1000,
+                         if (xSemaphoreTake(uros_mutex, pdMS_TO_TICKS(50))) {
+                           uros_state = (RMW_RET_OK == rmw_uros_ping_agent(50, 2))
+                                       ? AGENT_CONNECTED
+                                       : AGENT_DISCONNECTED;
+                           xSemaphoreGive(uros_mutex);
+                         });
+      if (uros_state == AGENT_CONNECTED && xSemaphoreTake(uros_mutex, pdMS_TO_TICKS(20))) {
+        RCSOFTCHECK(rclc_executor_spin_some(&executor, RCL_MS_TO_NS(5)));
+        xSemaphoreGive(uros_mutex);
       }
       break;
     case AGENT_DISCONNECTED:
-      destroy_entities();
-      uros_state = WAITING_AGENT;
+      if (xSemaphoreTake(uros_mutex, pdMS_TO_TICKS(500))) {
+        destroy_entities();
+        uros_state = WAITING_AGENT;
+        xSemaphoreGive(uros_mutex);
+      }
       break;
     default:
       break;

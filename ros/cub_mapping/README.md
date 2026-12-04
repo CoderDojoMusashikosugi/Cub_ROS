@@ -735,6 +735,7 @@ waypoint_groups:
 - `waypoint_groups`: ウェイポイントグループのリスト
   - `group_name`: グループの名前（文字列）
   - `require_input`: ユーザー入力が必要かどうか（真偽値）
+  - `queue`: 行列区間かどうか（真偽値、省略時 false）。true のとき、最初の waypoint までは Nav2 で行き、そこから全 waypoint をつないだ折れ線を `queue_follower` で前の物体の後ろに並びながら走る。2点以上必要
   - `waypoints`: ウェイポイントのリスト
     - `x`: X座標（m、mapフレーム基準）
     - `y`: Y座標（m、mapフレーム基準）
