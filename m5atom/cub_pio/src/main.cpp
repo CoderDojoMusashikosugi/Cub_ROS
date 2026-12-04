@@ -1197,6 +1197,10 @@ void loop() {
 #endif
 
   if (robo_mode == EMERGENCY){
+    // 非常停止中も車輪位置は出す（/odom と diagnostics を途切れさせないため）
+    if (uros_state == AGENT_CONNECTED) {
+      publish_wheel_positions();
+    }
     delay(100);
     return;
   }

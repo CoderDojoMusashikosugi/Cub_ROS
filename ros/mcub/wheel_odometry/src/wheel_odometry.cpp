@@ -100,7 +100,6 @@ private:
             }
             delta_left_pos = -delta_left_pos_2;
             left_wheel_position = last_left_wheel_pos_ + delta_left_pos_2;
-            if (left_wheel_position < 0) left_wheel_position += POS_MAX;
             RCLCPP_WARN(this->get_logger(), "msg->data[0] is invalid value %d", msg->data[0]);
             // 前輪の値で補ったので、odomの出力は続ける
         } else {
@@ -118,7 +117,6 @@ private:
             }
             delta_right_pos = delta_right_pos_2;
             right_wheel_position = last_right_wheel_pos_ + delta_right_pos_2;
-            if (right_wheel_position < 0) right_wheel_position += POS_MAX;
             RCLCPP_WARN(this->get_logger(), "msg->data[1] is invalid value %d", msg->data[1]);
             // 前輪の値で補ったので、odomの出力は続ける
         }
