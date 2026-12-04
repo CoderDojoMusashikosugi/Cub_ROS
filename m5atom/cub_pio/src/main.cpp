@@ -684,7 +684,13 @@ void wh_pos_timer_callback() {
 #endif
 
   // メッセージのパブリッシュ
-  RCSOFTCHECK(rcl_publish(&wh_pos_publisher, &wheel_positions_msg, NULL));
+  // 失敗しても待たない（モータータスクを止めないため）。失敗中は LED 24 を赤にし、loop() の定期 show で表示する
+  const rcl_ret_t wheel_positions_publish_result = rcl_publish(&wh_pos_publisher, &wheel_positions_msg, NULL);
+#if defined(CUB_TARGET_CUB4) || defined(CUB_TARGET_MCUB)
+  leds[24] = (wheel_positions_publish_result == RCL_RET_OK) ? CRGB::Black : CRGB::Red;
+#else
+  (void)wheel_positions_publish_result;
+#endif
 }
 
 void control_motor(const geometry_msgs__msg__Twist* arg_twist) {
