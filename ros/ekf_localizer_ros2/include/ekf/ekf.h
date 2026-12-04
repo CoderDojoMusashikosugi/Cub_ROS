@@ -162,6 +162,9 @@ private:
 	bool is_rtk_fixed_ = false;
 	rclcpp::Time last_navsat_time_;
 
+	// これ未満の角速度[rad/s]は直進として運動モデルとヤコビアンを計算する
+	static constexpr double STRAIGHT_MOTION_OMEGA_THRESHOLD = 1e-2;
+
 	int STATE_SIZE_;
 	Eigen::VectorXd X_;
 	Eigen::MatrixXd P_;

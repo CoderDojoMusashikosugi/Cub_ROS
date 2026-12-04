@@ -410,23 +410,36 @@ void EKF::motion_update_by_odom(double dt)
     M(1,1) = std::pow(MOTION_NOISE_ON_,2)*std::fabs(nu)/dt + std::pow(MOTION_NOISE_OO_,2)*std::fabs(omega)/dt;
     
     // Jacobian of motion model w.r.t. control inputs A (3x2)
+    // and w.r.t. state G (3x3)
     Eigen::Matrix<double,3,2> A;
     A.setZero();
-    A(0,0) = (std::sin(X_(2) + omega*dt) - std::sin(X_(2)))/omega;
-    A(0,1) = -nu/std::pow(omega,2)*(std::sin(X_(2) + omega*dt) - std::sin(X_(2))) + nu/omega*dt*std::cos(X_(2) + omega*dt);
-    A(1,0) = (-std::cos(X_(2) + omega*dt) + std::cos(X_(2)))/omega;
-    A(1,1) = -nu/std::pow(omega,2)*(-std::cos(X_(2) + omega*dt) + std::cos(X_(2))) + nu/omega*dt*std::sin(X_(2) + omega*dt);
+    Eigen::MatrixXd G(3, 3);
+    G.setIdentity();
+    const double yaw = X_(2);
+    if(std::fabs(omega) < STRAIGHT_MOTION_OMEGA_THRESHOLD){
+        // ω→0 の極限。odom_callbackでωを0にしているため通常はこちらを通る。
+        // 一般式のままだとω^2(=1e-20)で割る箇所が桁落ちし、A(0,1)・A(1,1)が数百〜数万になって
+        // 位置の共分散が走行中に毎回発散していた。
+        A(0,0) = dt*std::cos(yaw);
+        A(0,1) = -0.5*nu*dt*dt*std::sin(yaw);
+        A(1,0) = dt*std::sin(yaw);
+        A(1,1) = 0.5*nu*dt*dt*std::cos(yaw);
+        G(0,2) = -nu*dt*std::sin(yaw);
+        G(1,2) = nu*dt*std::cos(yaw);
+    }
+    else{
+        A(0,0) = (std::sin(yaw + omega*dt) - std::sin(yaw))/omega;
+        A(0,1) = -nu/std::pow(omega,2)*(std::sin(yaw + omega*dt) - std::sin(yaw)) + nu/omega*dt*std::cos(yaw + omega*dt);
+        A(1,0) = (-std::cos(yaw + omega*dt) + std::cos(yaw))/omega;
+        A(1,1) = -nu/std::pow(omega,2)*(-std::cos(yaw + omega*dt) + std::cos(yaw)) + nu/omega*dt*std::sin(yaw + omega*dt);
+        G(0,2) = nu/omega*(std::cos(yaw + omega*dt) - std::cos(yaw));
+        G(1,2) = nu/omega*(std::sin(yaw + omega*dt) - std::sin(yaw));
+    }
     A(2,0) = 0.0;
     A(2,1) = dt;
     
-    // Jacobian of motion model w.r.t. state G (3x3)
-    Eigen::MatrixXd G(3, 3);
-    G.setIdentity();
-    G(0,2) = nu/omega*(std::cos(X_(2) + omega*dt) - std::cos(X_(2)));
-    G(1,2) = nu/omega*(std::sin(X_(2) + omega*dt) - std::sin(X_(2)));
-    
     // State transition
-    if(std::fabs(omega) < 1e-2){
+    if(std::fabs(omega) < STRAIGHT_MOTION_OMEGA_THRESHOLD){
         X_(0) += nu*std::cos(X_(2))*dt;
         X_(1) += nu*std::sin(X_(2))*dt;
         X_(2) += omega*dt;
@@ -757,9 +770,14 @@ bool EKF::check_mahalanobis_distance(geometry_msgs::msg::PoseStamped ekf_pose, g
 	std::cout << "✓ Normalized angle difference: " << diff(2) << " rad" << std::endl;
 
 	try {
+		// イノベーション共分散 S = P + R で評価する(H = I)。
+		// Pだけで評価すると、推定が締まった直後は通常のNDTのばらつきまで棄却してしまう。
+		const Eigen::MatrixXd innovation_covariance =
+			P_ + SIGMA_NDT_ * Eigen::MatrixXd::Identity(P_.rows(), P_.cols());
 		// 数値安定性のために疑似逆行列を使用
-		Eigen::MatrixXd P_inv = P_.completeOrthogonalDecomposition().pseudoInverse();
-		double mahalanobis_distance = std::sqrt(diff.transpose() * P_inv * diff);
+		Eigen::MatrixXd innovation_covariance_inverse =
+			innovation_covariance.completeOrthogonalDecomposition().pseudoInverse();
+		double mahalanobis_distance = std::sqrt(diff.transpose() * innovation_covariance_inverse * diff);
 		
 		std::cout << "Mahalanobis distance calculated: " << mahalanobis_distance << std::endl;
 		std::cout << "Threshold: " << th_mahalanobis_ << std::endl;
