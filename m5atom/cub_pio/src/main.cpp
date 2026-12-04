@@ -150,6 +150,23 @@ bool ddsm_position_error_reported = false;
 
 // Mutexの宣言
 volatile SemaphoreHandle_t mutex;
+
+// モータータスクが読んだ車輪位置を loop() に渡すための置き場所。
+// micro-ROS は loop() からだけ呼ぶ（2つのコアから同時に呼ぶと壊れるため）。
+#ifdef CUB_TARGET_CUB4
+constexpr size_t WHEEL_POSITION_COUNT = 4;
+#else
+constexpr size_t WHEEL_POSITION_COUNT = 2;
+#endif
+portMUX_TYPE wheel_positions_spinlock = portMUX_INITIALIZER_UNLOCKED;
+int32_t latest_wheel_positions[WHEEL_POSITION_COUNT] = {};
+bool has_new_wheel_positions = false;
+
+#ifdef CUB_TARGET_CUB4
+// RS485 の応答の ID が想定とずれていて読み飛ばした回数（起動から）と、そのときの応答 ID
+volatile uint32_t wheel_feedback_skip_counts[4] = {};
+volatile uint8_t last_skipped_response_ids[4] = {};
+#endif
 // タイマーのハンドル
 TimerHandle_t motorControlTimer;
 
@@ -307,6 +324,9 @@ void motor_exec(){
         default:
           break;
         }
+      } else {
+        wheel_feedback_skip_counts[i]++;
+        last_skipped_response_ids[i] = Receiv[i].ID;
       }
     }
     xSemaphoreGive(mutex);
@@ -628,17 +648,24 @@ geometry_msgs__msg__Twist vehicle_stop_msg() {
   return twist_msg;
 }
 
-void wh_pos_timer_callback() {
-  
-    // メッセージデータの設定
+void store_latest_wheel_positions(const int32_t (&positions)[WHEEL_POSITION_COUNT]) {
+  portENTER_CRITICAL(&wheel_positions_spinlock);
+  for (size_t index = 0; index < WHEEL_POSITION_COUNT; ++index) {
+    latest_wheel_positions[index] = positions[index];
+  }
+  has_new_wheel_positions = true;
+  portEXIT_CRITICAL(&wheel_positions_spinlock);
+}
+
+// モータータスクから呼ぶ。車輪位置を読んで置き場所に入れるだけで、publish はしない。
+void update_wheel_positions() {
 #ifdef CUB_TARGET_CUB4
-  // if (xSemaphoreTake(mutex, pdMS_TO_TICKS(100))) {
-    wheel_positions_msg.data.data[0] = static_cast<int32_t>(rear_left_wheel_position);
-    wheel_positions_msg.data.data[1] = static_cast<int32_t>(rear_right_wheel_position);
-    wheel_positions_msg.data.data[2] = static_cast<int32_t>(front_left_wheel_position);
-    wheel_positions_msg.data.data[3] = static_cast<int32_t>(front_right_wheel_position);
-  //   xSemaphoreGive(mutex);
-  // }
+  const int32_t positions[WHEEL_POSITION_COUNT] = {
+    static_cast<int32_t>(rear_left_wheel_position),
+    static_cast<int32_t>(rear_right_wheel_position),
+    static_cast<int32_t>(front_left_wheel_position),
+    static_cast<int32_t>(front_right_wheel_position),
+  };
   
 #elif defined(CUB_TARGET_MCUB)
   int32_t right_wheel_position;
@@ -655,8 +682,7 @@ void wh_pos_timer_callback() {
   } else {
     return;
   }
-  wheel_positions_msg.data.data[0] = left_wheel_position;
-  wheel_positions_msg.data.data[1] = right_wheel_position;
+  const int32_t positions[WHEEL_POSITION_COUNT] = {left_wheel_position, right_wheel_position};
 
 #elif defined(CUB_TARGET_MCUB2)
   if (!ddsm_initialized) {
@@ -679,12 +705,25 @@ void wh_pos_timer_callback() {
     return;
   }
   clear_ddsm_position_fault();
-  wheel_positions_msg.data.data[0] = l_motor_pos;
-  wheel_positions_msg.data.data[1] = r_motor_pos;
+  const int32_t positions[WHEEL_POSITION_COUNT] = {
+    static_cast<int32_t>(l_motor_pos), static_cast<int32_t>(r_motor_pos)};
 #endif
+  store_latest_wheel_positions(positions);
+}
 
-  // メッセージのパブリッシュ
-  // 失敗しても待たない（モータータスクを止めないため）。失敗中は LED 24 を赤にし、loop() の定期 show で表示する
+// loop() から呼ぶ。新しい車輪位置があれば publish する。
+void publish_wheel_positions() {
+  portENTER_CRITICAL(&wheel_positions_spinlock);
+  const bool has_new_positions = has_new_wheel_positions;
+  for (size_t index = 0; index < WHEEL_POSITION_COUNT; ++index) {
+    wheel_positions_msg.data.data[index] = latest_wheel_positions[index];
+  }
+  has_new_wheel_positions = false;
+  portEXIT_CRITICAL(&wheel_positions_spinlock);
+  if (!has_new_positions) {
+    return;
+  }
+  // 失敗しても待たない。失敗中は LED 24 を赤にし、loop() の定期 show で表示する
   const rcl_ret_t wheel_positions_publish_result = rcl_publish(&wh_pos_publisher, &wheel_positions_msg, NULL);
 #if defined(CUB_TARGET_CUB4) || defined(CUB_TARGET_MCUB)
   leds[24] = (wheel_positions_publish_result == RCL_RET_OK) ? CRGB::Black : CRGB::Red;
@@ -692,6 +731,30 @@ void wh_pos_timer_callback() {
   (void)wheel_positions_publish_result;
 #endif
 }
+
+#ifdef CUB_TARGET_CUB4
+// loop() から呼ぶ。RS485 の応答を読み飛ばした回数が増えていたら /mros_debug_topic に出す。
+void report_wheel_feedback_skips() {
+  static uint32_t reported_total = 0;
+  uint32_t counts[4];
+  uint8_t response_ids[4];
+  uint32_t total = 0;
+  for (int index = 0; index < 4; ++index) {
+    counts[index] = wheel_feedback_skip_counts[index];
+    response_ids[index] = last_skipped_response_ids[index];
+    total += counts[index];
+  }
+  if (total == reported_total) {
+    return;
+  }
+  reported_total = total;
+  debug_message("wheel feedback skipped (count since boot / last response id) m1:%u/%u m2:%u/%u m3:%u/%u m4:%u/%u",
+                static_cast<unsigned>(counts[0]), static_cast<unsigned>(response_ids[0]),
+                static_cast<unsigned>(counts[1]), static_cast<unsigned>(response_ids[1]),
+                static_cast<unsigned>(counts[2]), static_cast<unsigned>(response_ids[2]),
+                static_cast<unsigned>(counts[3]), static_cast<unsigned>(response_ids[3]));
+}
+#endif
 
 void control_motor(const geometry_msgs__msg__Twist* arg_twist) {
   double r_vel_m = arg_twist->linear.x + cub_d * arg_twist->angular.z / 1000.0; // [m/s]
@@ -813,7 +876,7 @@ void control_motor(const geometry_msgs__msg__Twist* arg_twist) {
   }
   #endif // CUB_TARGET
   if (uros_state == AGENT_CONNECTED) {
-    wh_pos_timer_callback();
+    update_wheel_positions();
   }
 }
 
@@ -1181,6 +1244,10 @@ void loop() {
                                      : AGENT_DISCONNECTED;);
       if (uros_state == AGENT_CONNECTED) {
         RCSOFTCHECK(rclc_executor_spin_some(&executor, RCL_MS_TO_NS(100)));
+        publish_wheel_positions();
+#ifdef CUB_TARGET_CUB4
+        EXECUTE_EVERY_N_MS(1000, report_wheel_feedback_skips());
+#endif
       }
       break;
     case AGENT_DISCONNECTED:
