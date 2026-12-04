@@ -242,8 +242,8 @@ global_costmap:
         map_subscribe_transient_local: True
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
-        cost_scaling_factor: 2.0
-        inflation_radius: 1.2
+        cost_scaling_factor: 0.6
+        inflation_radius: 1.3
       always_send_full_costmap: True
       # keepout_filter:
       #   plugin: "nav2_costmap_2d::KeepoutFilter"
@@ -292,8 +292,8 @@ local_costmap:
       # filters: ["keepout_filter", "inflation_layer"]
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
-        cost_scaling_factor: 1.0
-        inflation_radius: 2.0
+        cost_scaling_factor: 0.8
+        inflation_radius: 1.5
       obstacle_layer:
         plugin: "nav2_costmap_2d::ObstacleLayer"
         enabled: True
