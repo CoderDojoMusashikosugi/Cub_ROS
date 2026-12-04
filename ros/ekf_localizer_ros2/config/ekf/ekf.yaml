@@ -44,6 +44,7 @@ ekf_localizer_node:
     SIGMA_ODOM: 0.05
     SIGMA_NDT: 0.15
     SIGMA_GPS: 4.0                    # GPS標準測定更新時のノイズ [m]
+    SIGMA_GPS_NON_RTK: 10.0           # RTK-FIX以外/状態不明時に適用するGPS標準偏差の下限 [m]
     
     # Motion noise parameters
     MOTION_NOISE_NN: 0.01
