@@ -234,22 +234,16 @@ private:
 
     int32_t calc_delta_pos(int32_t _last_pos, int32_t _cur_pos)
     {
-        const int32_t upper_th = 29000;
-        const int32_t lower_th = 3500;
-        int32_t delta_pos = 0;
-        // オーバーフロー処理
-        if (_last_pos > upper_th && _cur_pos < lower_th) {
-            // 正方向にオーバーフロー
-            delta_pos = (32767 - _last_pos) + _cur_pos + 1;
-        } 
-        // アンダーフロー処理
-        else if (_last_pos < lower_th && _cur_pos > upper_th) {
-            // 逆方向にアンダーフロー
-            delta_pos = -((32767 - _cur_pos) + _last_pos + 1);
-        } 
-        // 通常の範囲内の変化
-        else {
-            delta_pos = _cur_pos - _last_pos;
+        // 位置は1回転の中の値(0〜32767)。1回の受信間の移動は半回転未満とみなし、近いほうの向きを取る。
+        // 以前は「前回29000超かつ今回3500未満」のときだけ折り返しとみなしていたため、
+        // 受信間の移動が約3500カウント(約0.1回転)を超えると折り返しを見逃して約1回転分飛んでいた。
+        constexpr int32_t ENCODER_COUNTS_PER_REVOLUTION = 32768;
+        constexpr int32_t HALF_REVOLUTION = ENCODER_COUNTS_PER_REVOLUTION / 2;
+        int32_t delta_pos = (_cur_pos - _last_pos) % ENCODER_COUNTS_PER_REVOLUTION;
+        if (delta_pos > HALF_REVOLUTION) {
+            delta_pos -= ENCODER_COUNTS_PER_REVOLUTION;
+        } else if (delta_pos < -HALF_REVOLUTION) {
+            delta_pos += ENCODER_COUNTS_PER_REVOLUTION;
         }
         return delta_pos;
     }
