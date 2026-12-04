@@ -151,6 +151,10 @@ bool ddsm_position_error_reported = false;
 // Mutexの宣言
 volatile SemaphoreHandle_t mutex;
 
+// loop() の待ち時間。/wheel_positions を loop() から出すため、モータータスクの周期（約55ms）より十分短くする
+constexpr unsigned int LOOP_DELAY_MS = 10;
+constexpr unsigned int EXECUTOR_SPIN_TIMEOUT_MS = 10;
+
 // モータータスクが読んだ車輪位置を loop() に渡すための置き場所。
 // micro-ROS は loop() からだけ呼ぶ（2つのコアから同時に呼ぶと壊れるため）。
 #ifdef CUB_TARGET_CUB4
@@ -884,7 +888,6 @@ void twist_callback(const void * msgin)
 {
   if (msgin == NULL) return;
   prev_msg_time = millis();
-  delay(100);
 }
 
 void motor_control_loop(void *pvParameters = nullptr) 
@@ -1243,7 +1246,7 @@ void loop() {
                                      ? AGENT_CONNECTED
                                      : AGENT_DISCONNECTED;);
       if (uros_state == AGENT_CONNECTED) {
-        RCSOFTCHECK(rclc_executor_spin_some(&executor, RCL_MS_TO_NS(100)));
+        RCSOFTCHECK(rclc_executor_spin_some(&executor, RCL_MS_TO_NS(EXECUTOR_SPIN_TIMEOUT_MS)));
         publish_wheel_positions();
 #ifdef CUB_TARGET_CUB4
         EXECUTE_EVERY_N_MS(1000, report_wheel_feedback_skips());
@@ -1273,5 +1276,5 @@ void loop() {
   //   dsp_sw_pushed = false;
   // }
 
-  delay(50);
+  delay(LOOP_DELAY_MS);
 }
