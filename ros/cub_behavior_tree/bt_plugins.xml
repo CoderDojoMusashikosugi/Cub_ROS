@@ -19,4 +19,14 @@
          base_class_type="BT::SyncActionNode">
     <description>Logs activation or deactivation of the front-follow server.</description>
   </class>
+  <class name="cub_behavior_tree::ShrinkFootprintOnStartOccupied"
+         type="cub_behavior_tree::ShrinkFootprintOnStartOccupied"
+         base_class_type="BT::SyncActionNode">
+    <description>Gradually shrinks costmap footprints when ComputePathToPose fails with START_OCCUPIED.</description>
+  </class>
+  <class name="cub_behavior_tree::RestoreFootprintIfMoved"
+         type="cub_behavior_tree::RestoreFootprintIfMoved"
+         base_class_type="BT::SyncActionNode">
+    <description>Restores normal costmap footprints after moving away from the stuck pose.</description>
+  </class>
 </library>

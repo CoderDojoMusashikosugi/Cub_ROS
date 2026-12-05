@@ -9,7 +9,10 @@
 #include <algorithm>
 
 #include <rclcpp/rclcpp.hpp>
+#include <geometry_msgs/msg/polygon.hpp>
 #include <geometry_msgs/msg/pose_stamped.hpp>
+#include <nav2_msgs/action/compute_path_to_pose.hpp>
+#include <sensor_msgs/msg/laser_scan.hpp>
 #include <tf2/utils.h>
 #include <tf2/time.h>
 #include <tf2_geometry_msgs/tf2_geometry_msgs.hpp>
@@ -256,6 +259,407 @@ private:
   rclcpp::Node::SharedPtr node_;
 };
 
+struct FootprintRecoveryState
+{
+  std::mutex mutex;
+  int level{0};
+  bool has_origin{false};
+  double origin_x{0.0};
+  double origin_y{0.0};
+  int64_t last_local_occupied_ns{0};
+
+  static FootprintRecoveryState & instance()
+  {
+    static FootprintRecoveryState state;
+    return state;
+  }
+};
+
+geometry_msgs::msg::Polygon make_rect_polygon(double half_x, double half_y)
+{
+  geometry_msgs::msg::Polygon poly;
+  poly.points.resize(4);
+  poly.points[0].x = static_cast<float>(half_x);
+  poly.points[0].y = static_cast<float>(half_y);
+  poly.points[1].x = static_cast<float>(half_x);
+  poly.points[1].y = static_cast<float>(-half_y);
+  poly.points[2].x = static_cast<float>(-half_x);
+  poly.points[2].y = static_cast<float>(-half_y);
+  poly.points[3].x = static_cast<float>(-half_x);
+  poly.points[3].y = static_cast<float>(half_y);
+  return poly;
+}
+
+class ShrinkFootprintOnStartOccupied : public BT::SyncActionNode
+{
+public:
+  ShrinkFootprintOnStartOccupied(const std::string & name, const BT::NodeConfiguration & conf)
+  : BT::SyncActionNode(name, conf)
+  {
+    node_ = config().blackboard->get<rclcpp::Node::SharedPtr>("node");
+    tf_buffer_ = config().blackboard->get<std::shared_ptr<tf2_ros::Buffer>>("tf_buffer");
+    ensure_ros_interfaces();
+  }
+
+  static BT::PortsList providedPorts()
+  {
+    return {
+      BT::InputPort<uint16_t>("error_code", 0, "ComputePathToPose error code"),
+      BT::InputPort<uint16_t>("follow_error_code", 0, "FollowPath error code"),
+      BT::InputPort<std::string>(
+        "scan_topic", std::string("/scan"),
+        "Primary LaserScan topic for footprint overlap check"),
+      BT::InputPort<std::string>(
+        "scan_livox_topic", std::string("/scan_livox"),
+        "Secondary LaserScan topic for footprint overlap check"),
+      BT::InputPort<std::string>(
+        "global_footprint_topic", std::string("/global_costmap/footprint"),
+        "Global costmap footprint topic"),
+      BT::InputPort<std::string>(
+        "local_footprint_topic", std::string("/local_costmap/footprint"),
+        "Local costmap footprint topic"),
+      BT::InputPort<double>("normal_global_x", 0.40, "Normal global footprint half-length X [m]"),
+      BT::InputPort<double>("normal_global_y", 0.39, "Normal global footprint half-width Y [m]"),
+      BT::InputPort<double>("normal_local_x", 0.25, "Normal local footprint half-length X [m]"),
+      BT::InputPort<double>("normal_local_y", 0.29, "Normal local footprint half-width Y [m]"),
+      BT::InputPort<double>("min_x", 0.20, "Minimum (actual) footprint half-length X [m]"),
+      BT::InputPort<double>("min_y", 0.14, "Minimum (actual) footprint half-width Y [m]"),
+      BT::InputPort<int>("num_steps", 3, "Number of shrink steps from normal to minimum"),
+      BT::InputPort<std::string>("robot_frame", std::string("base_link"), "Robot base TF frame")
+    };
+  }
+
+  BT::NodeStatus tick() override
+  {
+    ensure_ros_interfaces();
+    rclcpp::spin_some(node_);
+
+    uint16_t error_code = 0;
+    uint16_t follow_error_code = 0;
+    (void)getInput("error_code", error_code);
+    (void)getInput("follow_error_code", follow_error_code);
+
+    double normal_global_x = 0.40;
+    double normal_global_y = 0.39;
+    double normal_local_x = 0.25;
+    double normal_local_y = 0.29;
+    double min_x = 0.20;
+    double min_y = 0.14;
+    int num_steps = 3;
+    std::string robot_frame = "base_link";
+    (void)getInput("normal_global_x", normal_global_x);
+    (void)getInput("normal_global_y", normal_global_y);
+    (void)getInput("normal_local_x", normal_local_x);
+    (void)getInput("normal_local_y", normal_local_y);
+    (void)getInput("min_x", min_x);
+    (void)getInput("min_y", min_y);
+    (void)getInput("num_steps", num_steps);
+    (void)getInput("robot_frame", robot_frame);
+    num_steps = std::max(1, num_steps);
+
+    const bool start_occupied =
+      (error_code == nav2_msgs::action::ComputePathToPose::Result::START_OCCUPIED);
+
+    int current_level = 0;
+    {
+      std::lock_guard<std::mutex> lock(FootprintRecoveryState::instance().mutex);
+      current_level = FootprintRecoveryState::instance().level;
+    }
+
+    const double cur_t = static_cast<double>(std::min(current_level, num_steps)) /
+      static_cast<double>(num_steps);
+    const double cur_lx = normal_local_x + (min_x - normal_local_x) * cur_t;
+    const double cur_ly = normal_local_y + (min_y - normal_local_y) * cur_t;
+
+    const bool occupied_now = is_local_footprint_occupied(robot_frame, cur_lx, cur_ly);
+    const bool local_footprint_occupied = (follow_error_code != 0) && occupied_now;
+
+    if (!start_occupied && !local_footprint_occupied) {
+      RCLCPP_INFO(
+        node_->get_logger(),
+        "ShrinkFootprintOnStartOccupied: skipping (compute_err=%u, follow_err=%u, local_occupied=%s)",
+        error_code, follow_error_code, occupied_now ? "true" : "false");
+      return BT::NodeStatus::FAILURE;
+    }
+
+    auto & state = FootprintRecoveryState::instance();
+    int new_level = 0;
+    {
+      std::lock_guard<std::mutex> lock(state.mutex);
+      if (state.level >= num_steps) {
+        return BT::NodeStatus::FAILURE;
+      }
+      state.level += 1;
+      new_level = state.level;
+
+      try {
+        auto tf = tf_buffer_->lookupTransform("map", robot_frame, tf2::TimePointZero);
+        state.origin_x = tf.transform.translation.x;
+        state.origin_y = tf.transform.translation.y;
+        state.has_origin = true;
+      } catch (const tf2::TransformException & ex) {
+        RCLCPP_WARN(
+          node_->get_logger(),
+          "ShrinkFootprintOnStartOccupied: TF lookup failed: %s", ex.what());
+      }
+    }
+
+    const double t = static_cast<double>(new_level) / static_cast<double>(num_steps);
+    const double gx = normal_global_x + (min_x - normal_global_x) * t;
+    const double gy = normal_global_y + (min_y - normal_global_y) * t;
+    const double lx = normal_local_x + (min_x - normal_local_x) * t;
+    const double ly = normal_local_y + (min_y - normal_local_y) * t;
+
+    global_pub_->publish(make_rect_polygon(gx, gy));
+    local_pub_->publish(make_rect_polygon(lx, ly));
+
+    RCLCPP_WARN(
+      node_->get_logger(),
+      "%s detected: shrinking footprint to level %d/%d "
+      "(global: +/-%.3f x +/-%.3f m, local: +/-%.3f x +/-%.3f m)",
+      start_occupied ? "START_OCCUPIED" : "LOCAL_FOOTPRINT_OCCUPIED",
+      new_level, num_steps, gx, gy, lx, ly);
+
+    return BT::NodeStatus::SUCCESS;
+  }
+
+private:
+  void ensure_ros_interfaces()
+  {
+    if (!global_pub_) {
+      std::string topic = "/global_costmap/footprint";
+      (void)getInput("global_footprint_topic", topic);
+      global_pub_ = node_->create_publisher<geometry_msgs::msg::Polygon>(topic, 10);
+    }
+    if (!local_pub_) {
+      std::string topic = "/local_costmap/footprint";
+      (void)getInput("local_footprint_topic", topic);
+      local_pub_ = node_->create_publisher<geometry_msgs::msg::Polygon>(topic, 10);
+    }
+    if (!scan_sub_) {
+      std::string topic = "/scan";
+      (void)getInput("scan_topic", topic);
+      scan_sub_ = node_->create_subscription<sensor_msgs::msg::LaserScan>(
+        topic, rclcpp::SensorDataQoS(),
+        [this](sensor_msgs::msg::LaserScan::SharedPtr msg) {
+          std::lock_guard<std::mutex> lock(scan_mutex_);
+          latest_scan_ = msg;
+        });
+    }
+    if (!scan_livox_sub_) {
+      std::string topic = "/scan_livox";
+      (void)getInput("scan_livox_topic", topic);
+      scan_livox_sub_ = node_->create_subscription<sensor_msgs::msg::LaserScan>(
+        topic, rclcpp::SensorDataQoS(),
+        [this](sensor_msgs::msg::LaserScan::SharedPtr msg) {
+          std::lock_guard<std::mutex> lock(scan_mutex_);
+          latest_scan_livox_ = msg;
+        });
+    }
+  }
+
+  bool scan_overlaps_footprint(
+    const sensor_msgs::msg::LaserScan::SharedPtr & scan,
+    const std::string & robot_frame,
+    double half_x, double half_y)
+  {
+    if (!scan || scan->ranges.empty()) {
+      return false;
+    }
+    const double age_sec = (node_->get_clock()->now() - rclcpp::Time(scan->header.stamp)).seconds();
+    if (age_sec > 2.0) {
+      return false;
+    }
+
+    double tx = 0.0;
+    double ty = 0.0;
+    double yaw = 0.0;
+    if (!scan->header.frame_id.empty() && scan->header.frame_id != robot_frame) {
+      try {
+        auto tf = tf_buffer_->lookupTransform(robot_frame, scan->header.frame_id, tf2::TimePointZero);
+        tx = tf.transform.translation.x;
+        ty = tf.transform.translation.y;
+        yaw = tf2::getYaw(tf.transform.rotation);
+      } catch (const tf2::TransformException &) {
+        return false;
+      }
+    }
+    const double c = std::cos(yaw);
+    const double s = std::sin(yaw);
+
+    for (size_t i = 0; i < scan->ranges.size(); ++i) {
+      const float r = scan->ranges[i];
+      if (!std::isfinite(r) || r <= scan->range_min || r >= scan->range_max) {
+        continue;
+      }
+      const double angle = static_cast<double>(scan->angle_min) +
+        static_cast<double>(i) * static_cast<double>(scan->angle_increment);
+      const double sx = static_cast<double>(r) * std::cos(angle);
+      const double sy = static_cast<double>(r) * std::sin(angle);
+      const double bx = tx + sx * c - sy * s;
+      const double by = ty + sx * s + sy * c;
+      if (std::abs(bx) <= half_x && std::abs(by) <= half_y) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  bool is_local_footprint_occupied(
+    const std::string & robot_frame, double half_x, double half_y)
+  {
+    sensor_msgs::msg::LaserScan::SharedPtr scan1;
+    sensor_msgs::msg::LaserScan::SharedPtr scan2;
+    {
+      std::lock_guard<std::mutex> lock(scan_mutex_);
+      scan1 = latest_scan_;
+      scan2 = latest_scan_livox_;
+    }
+    return scan_overlaps_footprint(scan1, robot_frame, half_x, half_y) ||
+           scan_overlaps_footprint(scan2, robot_frame, half_x, half_y);
+  }
+
+  rclcpp::Node::SharedPtr node_;
+  std::shared_ptr<tf2_ros::Buffer> tf_buffer_;
+  rclcpp::Publisher<geometry_msgs::msg::Polygon>::SharedPtr global_pub_;
+  rclcpp::Publisher<geometry_msgs::msg::Polygon>::SharedPtr local_pub_;
+  rclcpp::Subscription<sensor_msgs::msg::LaserScan>::SharedPtr scan_sub_;
+  rclcpp::Subscription<sensor_msgs::msg::LaserScan>::SharedPtr scan_livox_sub_;
+  std::mutex scan_mutex_;
+  sensor_msgs::msg::LaserScan::SharedPtr latest_scan_;
+  sensor_msgs::msg::LaserScan::SharedPtr latest_scan_livox_;
+};
+
+class RestoreFootprintIfMoved : public BT::SyncActionNode
+{
+public:
+  RestoreFootprintIfMoved(const std::string & name, const BT::NodeConfiguration & conf)
+  : BT::SyncActionNode(name, conf)
+  {
+    node_ = config().blackboard->get<rclcpp::Node::SharedPtr>("node");
+    tf_buffer_ = config().blackboard->get<std::shared_ptr<tf2_ros::Buffer>>("tf_buffer");
+  }
+
+  static BT::PortsList providedPorts()
+  {
+    return {
+      BT::InputPort<double>("restore_distance", 1.0, "Distance [m] to move before restoring normal footprint"),
+      BT::InputPort<std::string>(
+        "global_footprint_topic", std::string("/global_costmap/footprint"),
+        "Global costmap footprint topic"),
+      BT::InputPort<std::string>(
+        "local_footprint_topic", std::string("/local_costmap/footprint"),
+        "Local costmap footprint topic"),
+      BT::InputPort<double>("normal_global_x", 0.40, "Normal global footprint half-length X [m]"),
+      BT::InputPort<double>("normal_global_y", 0.39, "Normal global footprint half-width Y [m]"),
+      BT::InputPort<double>("normal_local_x", 0.25, "Normal local footprint half-length X [m]"),
+      BT::InputPort<double>("normal_local_y", 0.29, "Normal local footprint half-width Y [m]"),
+      BT::InputPort<std::string>("robot_frame", std::string("base_link"), "Robot base TF frame")
+    };
+  }
+
+  BT::NodeStatus tick() override
+  {
+    // Pump node callbacks at 1 Hz so local_costmap overlap is latched before recovery clears it.
+    rclcpp::spin_some(node_);
+
+    auto & state = FootprintRecoveryState::instance();
+    bool is_shrunk = false;
+    bool has_origin = false;
+    double origin_x = 0.0;
+    double origin_y = 0.0;
+    {
+      std::lock_guard<std::mutex> lock(state.mutex);
+      is_shrunk = state.level > 0;
+      has_origin = state.has_origin;
+      origin_x = state.origin_x;
+      origin_y = state.origin_y;
+    }
+
+    if (!is_shrunk) {
+      return BT::NodeStatus::SUCCESS;
+    }
+
+    double restore_distance = 1.0;
+    std::string robot_frame = "base_link";
+    (void)getInput("restore_distance", restore_distance);
+    (void)getInput("robot_frame", robot_frame);
+
+    geometry_msgs::msg::TransformStamped tf;
+    try {
+      tf = tf_buffer_->lookupTransform("map", robot_frame, tf2::TimePointZero);
+    } catch (const tf2::TransformException & ex) {
+      RCLCPP_WARN_THROTTLE(
+        node_->get_logger(), *node_->get_clock(), 2000,
+        "RestoreFootprintIfMoved: TF lookup failed: %s", ex.what());
+      return BT::NodeStatus::SUCCESS;
+    }
+
+    if (!has_origin) {
+      std::lock_guard<std::mutex> lock(state.mutex);
+      state.origin_x = tf.transform.translation.x;
+      state.origin_y = tf.transform.translation.y;
+      state.has_origin = true;
+      return BT::NodeStatus::SUCCESS;
+    }
+
+    const double dist = std::hypot(
+      tf.transform.translation.x - origin_x,
+      tf.transform.translation.y - origin_y);
+    if (dist < restore_distance) {
+      return BT::NodeStatus::SUCCESS;
+    }
+
+    ensure_publishers();
+
+    double normal_global_x = 0.40;
+    double normal_global_y = 0.39;
+    double normal_local_x = 0.25;
+    double normal_local_y = 0.29;
+    (void)getInput("normal_global_x", normal_global_x);
+    (void)getInput("normal_global_y", normal_global_y);
+    (void)getInput("normal_local_x", normal_local_x);
+    (void)getInput("normal_local_y", normal_local_y);
+
+    {
+      std::lock_guard<std::mutex> lock(state.mutex);
+      state.level = 0;
+      state.has_origin = false;
+    }
+
+    global_pub_->publish(make_rect_polygon(normal_global_x, normal_global_y));
+    local_pub_->publish(make_rect_polygon(normal_local_x, normal_local_y));
+
+    RCLCPP_INFO(
+      node_->get_logger(),
+      "Moved %.2f m (>= %.2f m) from stuck pose: restored footprint to normal "
+      "(global: +/-%.2f x +/-%.2f m, local: +/-%.2f x +/-%.2f m)",
+      dist, restore_distance, normal_global_x, normal_global_y, normal_local_x, normal_local_y);
+
+    return BT::NodeStatus::SUCCESS;
+  }
+
+private:
+  void ensure_publishers()
+  {
+    if (!global_pub_) {
+      std::string topic = "/global_costmap/footprint";
+      (void)getInput("global_footprint_topic", topic);
+      global_pub_ = node_->create_publisher<geometry_msgs::msg::Polygon>(topic, 10);
+    }
+    if (!local_pub_) {
+      std::string topic = "/local_costmap/footprint";
+      (void)getInput("local_footprint_topic", topic);
+      local_pub_ = node_->create_publisher<geometry_msgs::msg::Polygon>(topic, 10);
+    }
+  }
+
+  rclcpp::Node::SharedPtr node_;
+  std::shared_ptr<tf2_ros::Buffer> tf_buffer_;
+  rclcpp::Publisher<geometry_msgs::msg::Polygon>::SharedPtr global_pub_;
+  rclcpp::Publisher<geometry_msgs::msg::Polygon>::SharedPtr local_pub_;
+};
+
 }  // namespace cub_behavior_tree
 
 BT_REGISTER_NODES(factory)
@@ -264,4 +668,6 @@ BT_REGISTER_NODES(factory)
   factory.registerNodeType<cub_behavior_tree::IsInFollowZone>("IsInFollowZone");
   factory.registerNodeType<cub_behavior_tree::AcquireFrontTargetAction>("AcquireFrontTarget");
   factory.registerNodeType<cub_behavior_tree::SetFrontFollowServerState>("SetFrontFollowServerState");
+  factory.registerNodeType<cub_behavior_tree::ShrinkFootprintOnStartOccupied>("ShrinkFootprintOnStartOccupied");
+  factory.registerNodeType<cub_behavior_tree::RestoreFootprintIfMoved>("RestoreFootprintIfMoved");
 }

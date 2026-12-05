@@ -16,12 +16,16 @@
             </Sequence>
             <Sequence name="NavigateBranch">
               <SetFrontFollowServerState activate="false"/>
-              <ComputePathToPose goal="{goal}" path="{path}" planner_id="GridBased"/>
+              <RestoreFootprintIfMoved
+                restore_distance="1.0"
+                normal_global_x="0.40" normal_global_y="0.39"
+                normal_local_x="0.25" normal_local_y="0.29"/>
+              <ComputePathToPose goal="{goal}" path="{path}" planner_id="GridBased" error_code_id="{compute_path_error_code}"/>
             </Sequence>
           </ReactiveFallback>
         </RateController>
         <RecoveryNode number_of_retries="10" name="FollowPath">
-          <FollowPath path="{path}" controller_id="FollowPath" goal_checker_id="general_goal_checker"/>
+          <FollowPath path="{path}" controller_id="FollowPath" goal_checker_id="general_goal_checker" error_code_id="{follow_path_error_code}"/>
           <ClearEntireCostmap name="ClearLocalCostmap-Context" service_name="local_costmap/clear_entirely_local_costmap"/>
         </RecoveryNode>
       </PipelineSequence>
@@ -32,7 +36,19 @@
             <ClearEntireCostmap name="ClearLocalCostmap-Subtree" service_name="local_costmap/clear_entirely_local_costmap"/>
             <ClearEntireCostmap name="ClearGlobalCostmap-Subtree" service_name="global_costmap/clear_entirely_global_costmap"/>
           </Sequence>
-          <Wait wait_duration="5"/>
+          <Wait wait_duration="3"/>
+          <Sequence name="ShrinkFootprintRecovery">
+            <ShrinkFootprintOnStartOccupied
+              error_code="{compute_path_error_code}"
+              follow_error_code="{follow_path_error_code}"
+              normal_global_x="0.40" normal_global_y="0.39"
+              normal_local_x="0.25" normal_local_y="0.29"
+              min_x="0.20" min_y="0.14"
+              num_steps="3"/>
+            <ClearEntireCostmap name="ClearLocalCostmap-Shrink" service_name="local_costmap/clear_entirely_local_costmap"/>
+            <ClearEntireCostmap name="ClearGlobalCostmap-Shrink" service_name="global_costmap/clear_entirely_global_costmap"/>
+            <Wait wait_duration="1"/>
+          </Sequence>
         </RoundRobin>
       </ReactiveFallback>
     </RecoveryNode>

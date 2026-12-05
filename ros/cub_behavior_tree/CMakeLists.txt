@@ -11,6 +11,7 @@ find_package(rosidl_default_generators REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(behaviortree_cpp REQUIRED)
 find_package(nav2_msgs REQUIRED)
+find_package(nav_msgs REQUIRED)
 find_package(geometry_msgs REQUIRED)
 find_package(yaml-cpp REQUIRED)
 find_package(rclcpp_action REQUIRED)
@@ -78,6 +79,8 @@ ament_target_dependencies(bt_follow_zone_plugins
   tf2_ros
   tf2_geometry_msgs
   geometry_msgs
+  nav_msgs
+  nav2_msgs
   sensor_msgs
   pluginlib
   nav2_behavior_tree
