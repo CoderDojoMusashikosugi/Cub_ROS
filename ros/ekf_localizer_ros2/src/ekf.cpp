@@ -41,6 +41,7 @@ EKF::EKF() : Node("EKF")
 	this->declare_parameter<double>("SIGMA_GPS", 3.0);
 	this->declare_parameter<double>("SIGMA_GPS_NON_RTK", 10.0);
 	this->declare_parameter<double>("EKF_HZ", 30.0);
+	this->declare_parameter<double>("pose_publish_hz", 50.0);
 	this->declare_parameter<std::string>("initialpose_topic_name", "/initialpose");
     this->declare_parameter<double>("measurement_suppress_duration", 2.0);
 	// GPS高精度リスポーン関連のパラメータ
@@ -96,6 +97,7 @@ EKF::EKF() : Node("EKF")
 	this->get_parameter("SIGMA_GPS", SIGMA_GPS_);
 	this->get_parameter("SIGMA_GPS_NON_RTK", SIGMA_GPS_NON_RTK_);
 	this->get_parameter("EKF_HZ", ekf_hz_);
+	this->get_parameter("pose_publish_hz", pose_publish_hz_);
     this->get_parameter("initialpose_topic_name", initialpose_topic_name_);
     this->get_parameter("measurement_suppress_duration", measurement_suppress_duration_);
 	// GPS高精度リスポーン関連
@@ -260,6 +262,7 @@ void EKF::reset_ekf(double x, double y, double yaw)
     // 10. タイムスタンプを現在時刻にリセット
     rclcpp::Time now = this->now();
     time_publish_ = now;
+    last_pose_pub_time_ = rclcpp::Time(0, 0, this->get_clock()->get_clock_type());
     last_time_odom_ = now;
     last_time_imu_ = now;
     now_time_odom_ = now;
@@ -497,6 +500,13 @@ bool EKF::transform_imu_data(const sensor_msgs::msg::Imu& imu_in, Eigen::Vector3
         omega_base = omega_sensor;
         omega_base.z() *= imu_yaw_sign_;
         acc_base = acc_sensor;
+        return true;
+    }
+
+    // 静的TFを一度取得済みならキャッシュした回転行列を再利用する
+    if (has_imu_tf_) {
+        omega_base = imu_to_base_rot_ * omega_sensor;
+        acc_base = imu_to_base_rot_ * acc_sensor;
         return true;
     }
 
@@ -809,14 +819,17 @@ bool EKF::check_ekf_covariance(geometry_msgs::msg::PoseStamped ekf_pose)
 	return false;
 }
 
-void EKF::publish_ekf_pose()
+void EKF::publish_ekf_pose(bool force)
 {
 	ekf_pose_.header.frame_id = map_frame_id_;
-	if (time_publish_.nanoseconds() > 0) {
-		ekf_pose_.header.stamp = time_publish_;
-	} else {
-		ekf_pose_.header.stamp = this->get_clock()->now();
+	rclcpp::Time pub_stamp = (time_publish_.nanoseconds() > 0) ? time_publish_ : this->get_clock()->now();
+	if (!force && pose_publish_hz_ > 0.0 && last_pose_pub_time_.nanoseconds() > 0) {
+		const double elapsed = static_cast<double>(pub_stamp.nanoseconds() - last_pose_pub_time_.nanoseconds()) * 1e-9;
+		if (elapsed >= 0.0 && elapsed < (1.0 / pose_publish_hz_)) {
+			return;
+		}
 	}
+	ekf_pose_.header.stamp = pub_stamp;
 	if(std::isnan(X_(0)) || std::isnan(X_(1)) || std::isnan(X_(2)) ||
 	   std::isinf(X_(0)) || std::isinf(X_(1)) || std::isinf(X_(2))){
 		std::cout << "ekf_pose val NAN/INF!!!"<< std::endl;
@@ -842,6 +855,7 @@ void EKF::publish_ekf_pose()
 	// ekf_pose_trajectry.poses = poses_;
 
 	ekf_pose_pub_->publish(ekf_pose_);
+	last_pose_pub_time_ = pub_stamp;
 	// path_pub_->publish(ekf_pose_trajectry);
 }
 
@@ -1219,7 +1233,7 @@ void EKF::gps_pose_callback(const geometry_msgs::msg::PoseWithCovarianceStamped:
             yaw_accum_since_gps_init_ = 0.0;
             is_gps_pose_initialized_ = true;
 
-            publish_ekf_pose();
+            publish_ekf_pose(true);
             has_received_gps_ = false;
             return;
         }

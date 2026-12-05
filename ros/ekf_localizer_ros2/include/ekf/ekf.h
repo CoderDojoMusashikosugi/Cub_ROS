@@ -45,7 +45,7 @@ private:
 	void motion_update_by_odom(double dt);
 	void measurement_update_3DoF();
 	
-	void publish_ekf_pose();
+	void publish_ekf_pose(bool force = false);
 
 	double normalize_angle(double angle);
 	double calc_yaw_from_quat(geometry_msgs::msg::Quaternion q);
@@ -95,6 +95,8 @@ private:
 	rclcpp::Time now_time_imu_;
 	rclcpp::Time last_time_imu_;
 	rclcpp::Time time_publish_;
+	rclcpp::Time last_pose_pub_time_;
+	double pose_publish_hz_ = 50.0;
 
 	std_msgs::msg::Bool is_measurement_;
 	nav_msgs::msg::Path ekf_pose_trajectry;
