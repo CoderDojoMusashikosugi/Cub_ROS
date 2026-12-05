@@ -518,7 +518,7 @@ collision_monitor_limit:
     state_topic: "collision_monitor_limit_state"
     transform_tolerance: 0.5
     source_timeout: 0.0
-    base_shift_correction: True
+    base_shift_correction: False
     stop_pub_timeout: 2.0
     polygons: ["LimitNear", "LimitMid", "LimitFar"]
     LimitFar:          # 遠め: 弱い制限
