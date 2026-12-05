@@ -324,6 +324,9 @@ public:
       BT::InputPort<double>("normal_local_y", 0.29, "Normal local footprint half-width Y [m]"),
       BT::InputPort<double>("min_x", 0.20, "Minimum (actual) footprint half-length X [m]"),
       BT::InputPort<double>("min_y", 0.14, "Minimum (actual) footprint half-width Y [m]"),
+      BT::InputPort<double>(
+        "no_valid_path_near_distance", 0.5,
+        "Shrink on NO_VALID_PATH if an obstacle is within this distance [m] from base_link (<=0 to disable)"),
       BT::InputPort<int>("num_steps", 3, "Number of shrink steps from normal to minimum"),
       BT::InputPort<std::string>("robot_frame", std::string("base_link"), "Robot base TF frame")
     };
@@ -345,6 +348,7 @@ public:
     double normal_local_y = 0.29;
     double min_x = 0.20;
     double min_y = 0.14;
+    double no_valid_path_near_distance = 0.5;
     int num_steps = 3;
     std::string robot_frame = "base_link";
     (void)getInput("normal_global_x", normal_global_x);
@@ -353,12 +357,15 @@ public:
     (void)getInput("normal_local_y", normal_local_y);
     (void)getInput("min_x", min_x);
     (void)getInput("min_y", min_y);
+    (void)getInput("no_valid_path_near_distance", no_valid_path_near_distance);
     (void)getInput("num_steps", num_steps);
     (void)getInput("robot_frame", robot_frame);
     num_steps = std::max(1, num_steps);
 
     const bool start_occupied =
       (error_code == nav2_msgs::action::ComputePathToPose::Result::START_OCCUPIED);
+    const bool no_valid_path =
+      (error_code == nav2_msgs::action::ComputePathToPose::Result::NO_VALID_PATH);
 
     int current_level = 0;
     {
@@ -372,13 +379,17 @@ public:
     const double cur_ly = normal_local_y + (min_y - normal_local_y) * cur_t;
 
     const bool occupied_now = is_local_footprint_occupied(robot_frame, cur_lx, cur_ly);
+    const bool near_obstacle = (no_valid_path_near_distance > 0.0) &&
+      has_obstacle_within_radius(robot_frame, no_valid_path_near_distance);
+    const bool no_valid_path_near = no_valid_path && near_obstacle;
     const bool local_footprint_occupied = (follow_error_code != 0) && occupied_now;
 
-    if (!start_occupied && !local_footprint_occupied) {
+    if (!start_occupied && !no_valid_path_near && !local_footprint_occupied) {
       RCLCPP_INFO(
         node_->get_logger(),
-        "ShrinkFootprintOnStartOccupied: skipping (compute_err=%u, follow_err=%u, local_occupied=%s)",
-        error_code, follow_error_code, occupied_now ? "true" : "false");
+        "ShrinkFootprintOnStartOccupied: skipping (compute_err=%u, follow_err=%u, local_occupied=%s, near_%.2fm=%s)",
+        error_code, follow_error_code, occupied_now ? "true" : "false",
+        no_valid_path_near_distance, near_obstacle ? "true" : "false");
       return BT::NodeStatus::FAILURE;
     }
 
@@ -413,11 +424,18 @@ public:
     global_pub_->publish(make_rect_polygon(gx, gy));
     local_pub_->publish(make_rect_polygon(lx, ly));
 
+    const char * reason = "LOCAL_FOOTPRINT_OCCUPIED";
+    if (start_occupied) {
+      reason = "START_OCCUPIED";
+    } else if (no_valid_path_near) {
+      reason = "NO_VALID_PATH_NEAR_OBSTACLE";
+    }
+
     RCLCPP_WARN(
       node_->get_logger(),
       "%s detected: shrinking footprint to level %d/%d "
       "(global: +/-%.3f x +/-%.3f m, local: +/-%.3f x +/-%.3f m)",
-      start_occupied ? "START_OCCUPIED" : "LOCAL_FOOTPRINT_OCCUPIED",
+      reason,
       new_level, num_steps, gx, gy, lx, ly);
 
     return BT::NodeStatus::SUCCESS;
@@ -517,6 +535,67 @@ private:
     }
     return scan_overlaps_footprint(scan1, robot_frame, half_x, half_y) ||
            scan_overlaps_footprint(scan2, robot_frame, half_x, half_y);
+  }
+
+  bool scan_within_radius(
+    const sensor_msgs::msg::LaserScan::SharedPtr & scan,
+    const std::string & robot_frame,
+    double radius)
+  {
+    if (!scan || scan->ranges.empty() || radius <= 0.0) {
+      return false;
+    }
+    const double age_sec = (node_->get_clock()->now() - rclcpp::Time(scan->header.stamp)).seconds();
+    if (age_sec > 2.0) {
+      return false;
+    }
+
+    double tx = 0.0;
+    double ty = 0.0;
+    double yaw = 0.0;
+    if (!scan->header.frame_id.empty() && scan->header.frame_id != robot_frame) {
+      try {
+        auto tf = tf_buffer_->lookupTransform(robot_frame, scan->header.frame_id, tf2::TimePointZero);
+        tx = tf.transform.translation.x;
+        ty = tf.transform.translation.y;
+        yaw = tf2::getYaw(tf.transform.rotation);
+      } catch (const tf2::TransformException &) {
+        return false;
+      }
+    }
+    const double c = std::cos(yaw);
+    const double s = std::sin(yaw);
+    const double radius_sq = radius * radius;
+
+    for (size_t i = 0; i < scan->ranges.size(); ++i) {
+      const float r = scan->ranges[i];
+      if (!std::isfinite(r) || r <= scan->range_min || r >= scan->range_max) {
+        continue;
+      }
+      const double angle = static_cast<double>(scan->angle_min) +
+        static_cast<double>(i) * static_cast<double>(scan->angle_increment);
+      const double sx = static_cast<double>(r) * std::cos(angle);
+      const double sy = static_cast<double>(r) * std::sin(angle);
+      const double bx = tx + sx * c - sy * s;
+      const double by = ty + sx * s + sy * c;
+      if (bx * bx + by * by <= radius_sq) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  bool has_obstacle_within_radius(const std::string & robot_frame, double radius)
+  {
+    sensor_msgs::msg::LaserScan::SharedPtr scan1;
+    sensor_msgs::msg::LaserScan::SharedPtr scan2;
+    {
+      std::lock_guard<std::mutex> lock(scan_mutex_);
+      scan1 = latest_scan_;
+      scan2 = latest_scan_livox_;
+    }
+    return scan_within_radius(scan1, robot_frame, radius) ||
+           scan_within_radius(scan2, robot_frame, radius);
   }
 
   rclcpp::Node::SharedPtr node_;
