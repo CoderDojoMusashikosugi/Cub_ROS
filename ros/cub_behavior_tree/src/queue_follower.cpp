@@ -3,7 +3,7 @@
 // QueueFollowアクションで点列(map座標)を受け取り、点をつないだ折れ線を行列区間として
 //   1. 折れ線に沿ってpure pursuitで走る(急な角ではその場で旋回する)
 //   2. 折れ線を中心とした幅 2*lane_half_width の通路の中で、一番近い前方の点(=前のロボット)との距離を見て
-//      近ければ止まり、空いたら再発進する
+//      近ければ止まり、空いた状態が resume_delay 秒続いたら再発進する
 //   3. 最後の点に着いたら止まってアクション完了
 // を行う。通路は地図に固定しているので、機体が旋回しても通路の外の壁は無視される。
 // 通路は各頂点・終点で丸く切っているので、角の先(元の向きの延長上)にある壁なども拾わない。
@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <cmath>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -50,6 +51,9 @@ public:
     stop_gap_ = declare_parameter("stop_gap", 0.6);
     // 止まっている時、空き距離がこれ以上になったら再発進する[m]
     resume_gap_ = declare_parameter("resume_gap", 1.0);
+    // 停止中、前が空いた状態(検出なし、または空き距離 resume_gap 以上)がこれ[s]続いたら再発進する。
+    // 前の物体を一瞬見失っただけで発進し、少しずつ詰めてしまうのを防ぐため
+    resume_delay_ = declare_parameter("resume_delay", 1.0);
     // 折れ線に沿った空き距離がこれ以下の物体は、機体からの直線距離も見て近い方を空き距離とする[m]。
     // 角を曲がった先の物体は、折れ線に沿った距離より実際の距離の方が近いため。
     // 大きくしすぎると、蛇行した行列で隣の列にいる人にも反応して減速する。
@@ -115,6 +119,7 @@ private:
     has_detect_s_ = false;
     goal_ = goal_handle;
     waiting_ = false;
+    clear_since_.reset();
     RCLCPP_INFO(
       get_logger(), "Queue follow started: %zu points, %.1f m", points.size(),
       path_.valid() ? path_.length() : 0.0);
@@ -145,6 +150,7 @@ private:
     } catch (const tf2::TransformException & e) {
       RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 1000, "TF error: %s", e.what());
       stop();
+      clear_since_.reset();  // 前が見えていない間は「空いていた」時間に数えない
       return;
     }
     const double rx = robot_tf.transform.translation.x;
@@ -172,12 +178,25 @@ private:
     const double gap = find_front_gap(rx, ry, detect_s_ + robot_front_offset_);
 
     // 停止・再発進の判定 (停止と再発進で閾値を変えて、チラつかないようにしている)
-    if (!waiting_ && gap >= 0.0 && gap <= stop_gap_) {
-      waiting_ = true;
-      RCLCPP_INFO(get_logger(), "Waiting: gap %.2f m", gap);
-    } else if (waiting_ && (gap < 0.0 || gap >= resume_gap_)) {
-      waiting_ = false;
-      RCLCPP_INFO(get_logger(), "Resume");
+    // 再発進は、前が空いた状態が resume_delay 続いたときだけ。途中で一度でも前の物体が近くに見えたら数え直す
+    if (!waiting_) {
+      if (gap >= 0.0 && gap <= stop_gap_) {
+        waiting_ = true;
+        clear_since_.reset();
+        RCLCPP_INFO(get_logger(), "Waiting: gap %.2f m", gap);
+      }
+    } else if (gap >= 0.0 && gap < resume_gap_) {
+      clear_since_.reset();
+    } else {
+      const rclcpp::Time t = now();
+      if (!clear_since_) {
+        clear_since_ = t;
+      }
+      if ((t - *clear_since_).seconds() >= resume_delay_) {
+        waiting_ = false;
+        clear_since_.reset();
+        RCLCPP_INFO(get_logger(), "Resume: gap %.2f m (-1: nothing ahead)", gap);
+      }
     }
 
     double v = 0.0;
@@ -295,7 +314,7 @@ private:
   }
 
   double lane_half_width_, robot_front_offset_, detect_range_;
-  double stop_gap_, resume_gap_, corner_gap_range_;
+  double stop_gap_, resume_gap_, resume_delay_, corner_gap_range_;
   double max_speed_, min_speed_, slowdown_gain_;
   double lookahead_distance_, max_angular_speed_, rotate_in_place_angle_, goal_tolerance_;
 
@@ -305,6 +324,7 @@ private:
   double detect_s_{0.0};              // 前の物体を探すときの基準位置(折れ線上の道のり)
   bool has_detect_s_{false};
   bool waiting_{false};               // 前の物体待ちで停止中
+  std::optional<rclcpp::Time> clear_since_;  // 停止中、前が空いた状態が始まった時刻 (空いていなければ空)
 
   std::shared_ptr<tf2_ros::Buffer> tf_buffer_;
   std::shared_ptr<tf2_ros::TransformListener> tf_listener_;

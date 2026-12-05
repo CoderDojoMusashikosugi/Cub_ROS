@@ -643,8 +643,9 @@ queue_follower:
     lane_half_width: 0.2      # 通路の半幅[m]。折れ線からこれ以上横の点は無視
     robot_front_offset: 0.2   # base_linkから機体前端まで[m]
     detect_range: 5.0         # 前方を見る距離[m]
-    stop_gap: 0.6             # 前の物体との空き距離がこれ以下で停止[m]
+    stop_gap: 0.8             # 前の物体との空き距離がこれ以下で停止[m]
     resume_gap: 1.0           # 停止中、空き距離がこれ以上で再発進[m]
+    resume_delay: 1.0         # 停止中、前が空いた状態(検出なし or resume_gap以上)がこれだけ続いたら再発進[s]
     corner_gap_range: 2.0     # 折れ線に沿った空き距離がこれ以下の物体は直線距離も見て近い方を使う[m] (角の先の物体用)
     max_speed: 0.5            # [m/s]
     min_speed: 0.1            # [m/s]
