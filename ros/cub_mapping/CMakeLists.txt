@@ -259,7 +259,15 @@ ament_export_dependencies(
 )
 
 # Testing
-option(CUB_MAPPING_BUILD_GNSS "Build the GLIM RTK GNSS extension" ON)
+# GLIMが入っている環境(cub4など)では既定でON、入っていない環境(mcub系)では既定でOFFにする。
+# 明示的に -DCUB_MAPPING_BUILD_GNSS=ON/OFF を指定した場合は、そちらが優先される。
+find_package(glim QUIET)
+if(glim_FOUND)
+  set(_cub_mapping_gnss_default ON)
+else()
+  set(_cub_mapping_gnss_default OFF)
+endif()
+option(CUB_MAPPING_BUILD_GNSS "Build the GLIM RTK GNSS extension" ${_cub_mapping_gnss_default})
 if(CUB_MAPPING_BUILD_GNSS)
   # GPSFactorArm and the GLIM binaries require the GTSAM 4.3 API/ABI.
   find_package(GTSAM 4.3 REQUIRED)

@@ -31,7 +31,7 @@ def generate_launch_description():
             PathJoinSubstitution(
                 [FindPackageShare("cub_bringup"), "launch", "2d_mapping.launch.py"]
             ),
-            condition=IfCondition("true" if (cub_target == 'mcub' or cub_target == 'mcub_direct') else "false")
+            condition=IfCondition("true" if (cub_target == 'mcub' or cub_target == 'mcub_direct' or cub_target == 'mcub2') else "false")
         ),
         IncludeLaunchDescription(
             PathJoinSubstitution(

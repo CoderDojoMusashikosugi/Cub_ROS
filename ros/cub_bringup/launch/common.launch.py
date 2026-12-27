@@ -30,7 +30,7 @@ def launch_setup(context):
             PathJoinSubstitution(
                 [FindPackageShare("mcub_bringup"), "launch", "common.launch.py"]
             ),
-            condition=IfCondition("true" if cub_target in ("mcub", "mcub_direct") else "false")
+            condition=IfCondition("true" if cub_target in ("mcub", "mcub_direct", "mcub2") else "false")
         ),
         IncludeLaunchDescription(
             PathJoinSubstitution(

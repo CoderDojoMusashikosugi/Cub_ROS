@@ -37,6 +37,8 @@ def select_default_params(simulation: str = 'none') -> str:
         param_file_name = 'cub4_nav2.yaml'
     elif cub_target == 'mcub' or cub_target == 'mcub_direct':
         param_file_name = 'mcub_nav2.yaml'
+    elif cub_target == 'mcub2':
+        param_file_name = 'mcub2_nav2.yaml'
     elif cub_target == 'spidar':
         param_file_name = 'spidar.yaml'
     else:
@@ -99,6 +101,7 @@ def launch_setup(context):
         arguments=['-d', rviz_config_dir],
         parameters=[{'use_sim_time': use_sim_time}],
         output='screen',
+        condition=IfCondition(LaunchConfiguration('use_rviz')),
     )
 
     actions = []
@@ -151,6 +154,13 @@ def generate_launch_description():
             'use_sim_time',
             default_value='false',
             description='Use simulation (Gazebo) clock if true'),
+
+        # mcub2は実機のCPU負荷が高いため、既定ではrviz2を起動しない(Foxgloveで確認する)。
+        # 起動したい場合は use_rviz:=true を指定する。
+        DeclareLaunchArgument(
+            'use_rviz',
+            default_value='false' if os.getenv('CUB_TARGET', 'cub4') == 'mcub2' else 'true',
+            description='Launch rviz2 if true'),
 
         DeclareLaunchArgument(
             'nav2_delay',

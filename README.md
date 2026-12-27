@@ -21,9 +21,12 @@
     - `./scripts/install_host_settings.sh`
   - **mCubの場合** mCub向けデバイス設定をインストール
     - `./scripts/mcub_host_settings.sh`
+  - **mCub2の場合** mCub2(DDSM210)向けデバイス設定をインストール
+    - `./scripts/mcub2_host_settings.sh`
 - 設定
   - **Cub4の場合** target.envを`CUB_TARGET=cub4`にする (デフォルトでそうなっているので基本的には対応不要)
   - **mCubの場合** target.envを`CUB_TARGET=mcub`にする。**ここ変更しないとmCubで立ち上がらないので注意**。
+  - **mCub2の場合** target.envを`CUB_TARGET=mcub2`にする。mCubのDockerイメージを流用するので再ビルドは不要。
   - 各ロボットの設定は`./docker/environment/`内の設定ファイルで管理される。
 - 再起動する
   - 再起動後`cd ~/Cub_ROS`に返ってくるのをお忘れなく。

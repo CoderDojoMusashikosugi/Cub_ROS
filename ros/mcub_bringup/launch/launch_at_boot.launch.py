@@ -42,7 +42,7 @@ def generate_launch_description():
             executable='micro_ros_agent',
             name='micro_ros_agent',
             arguments=["serial", "--dev", "/dev/ttyATOM", "-b", "115200", "-v6"],
-            condition=IfCondition("true" if cub_target == 'mcub' else "false")
+            condition=IfCondition("true" if cub_target in ('mcub', 'mcub2') else "false")
         ),
         Node(
             package='control_mcub',

@@ -73,7 +73,7 @@ def launch_setup(context):
                 ('map_localization', map_dir),
                 ('use_sim_time', use_sim_time)
             ],
-            condition=IfCondition("true" if (cub_target == 'mcub' or cub_target == 'mcub_direct') else "false")
+            condition=IfCondition("true" if (cub_target == 'mcub' or cub_target == 'mcub_direct' or cub_target == 'mcub2') else "false")
         ),
         IncludeLaunchDescription(
             PathJoinSubstitution(

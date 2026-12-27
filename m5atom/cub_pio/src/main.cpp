@@ -1,4 +1,4 @@
-// Updated: 2026-10-29 01:38 JST - Disable onboard LED operations for MCUB2.
+// Reference Code https://www.hackster.io/amal-shaji/differential-drive-robot-using-ros2-and-esp32-aae289
 
 #include <Arduino.h>
 #if defined(CUB_TARGET_CUB4) || defined(CUB_TARGET_MCUB)
@@ -28,7 +28,7 @@
 #elif defined(CUB_TARGET_MCUB)
 #include <Dynamixel2Arduino.h>
 #elif defined(CUB_TARGET_MCUB2)
-#include <ddsm_ctrl/ddsm_ctrl.h>
+#include <ddsm_ctrl.h>
 #endif
 
 // for control LED
@@ -94,9 +94,9 @@ const int16_t SPEED_MAX = 115;  //DDSM115 115rpm = max11
 const int16_t SPEED_MIN = -115;
 
 #elif defined(CUB_TARGET_MCUB) || defined(CUB_TARGET_MCUB2)
-size_t domain_id = 1; // ros Domain ID
 
 #ifdef CUB_TARGET_MCUB
+size_t domain_id = 1; // ros Domain ID
 // for dynamixel valiable
 /* DRIVE_MODE*/
 const uint8_t ADDR_DRIVE_MODE = 10;
@@ -111,6 +111,7 @@ const uint8_t DXL1_ID = 1;
 const uint8_t DXL2_ID = 2;
 
 #elif defined(CUB_TARGET_MCUB2)
+size_t domain_id = 0; // ros Domain ID
 constexpr uint8_t DDSM_LEFT_ID = 1; // 左モータのDDSM210 ID
 constexpr uint8_t DDSM_RIGHT_ID = 2;  // 右モータのDDSM210 ID
 constexpr uint8_t DDSM_RX_PIN = 18; // DDSM210のRXピン番号
@@ -132,6 +133,8 @@ struct DdsmWheelPosition {
   int64_t previous_native_count = 0;
   int64_t accumulated_count = 0;
   uint32_t previous_time_ms = 0;
+  uint32_t rejected_count = 0;  // 診断用: 物理的に不可能と判定して捨てた差分の回数
+  uint32_t corrected_count = 0;  // 診断用: 1周分(32768)を補正して採用した回数
   bool initialized = false;
 };
 
@@ -525,7 +528,8 @@ bool set_ddsm_velocity_mode(uint8_t motor_id) {
   for (uint8_t attempt = 0; attempt < DDSM_MODE_SWITCH_RETRIES; ++attempt) {
     ddsm.ddsm_change_mode(motor_id, DDSM_VELOCITY_MODE);
     delay(DDSM_MODE_SWITCH_VERIFY_DELAY_MS);
-    if (ddsm.ddsm_get_mode(motor_id) == DDSM_VELOCITY_MODE) {
+    ddsm.ddsm_get_mode(motor_id);
+    if (ddsm.last_feedback_ok == 1 && ddsm.ddsm_mode == DDSM_VELOCITY_MODE) {
       return true;
     }
     delay(TIME_BETWEEN_CMD);
@@ -565,8 +569,7 @@ void initialize_ddsm210() {
 bool update_ddsm_wheel_position(uint8_t motor_id, int forward_sign,
                                 DdsmWheelPosition& tracker, int32_t& output) {
   ddsm.ddsm_get_info(motor_id);
-  if (ddsm.last_feedback_ok != 1 || !ddsm.last_rx_valid ||
-      ddsm.last_rx_data[0] != motor_id || ddsm.last_rx_data[1] != 0x74) {
+  if (ddsm.last_feedback_ok != 1) {
     return false;
   }
 
@@ -584,9 +587,34 @@ bool update_ddsm_wheel_position(uint8_t motor_id, int forward_sign,
 
     const double physically_possible_delta =
         (DDSM_MAX_COMMAND / 10.0) * 32768.0 * elapsed_ms / 60000.0 * 1.5 + 1024.0;
-    if (elapsed_ms <= 1000 &&
-        delta <= physically_possible_delta && delta >= -physically_possible_delta) {
-      tracker.accumulated_count += delta * forward_sign;
+    const auto within_limit = [&](int64_t d) {
+      return d <= physically_possible_delta && d >= -physically_possible_delta;
+    };
+
+    // 実機で、mileage と ddsm_pos の更新タイミングのずれにより、1周(32768)ずれた値が返ることを確認した
+    // (周回の境目で差分が +約36000 → -約29000 と対で出る)。
+    // 差分が上限を超え、かつ1周分を引く/足すと上限内に収まる場合だけ、1周分を補正して採用する。
+    int64_t used_delta = delta;
+    bool accepted = elapsed_ms <= 1000 && within_limit(delta);
+    if (!accepted && elapsed_ms <= 1000) {
+      const int64_t revs = (delta > 0) ? 1 : -1;
+      const int64_t corrected = delta - revs * 32768LL;
+      if (within_limit(corrected)) {
+        used_delta = corrected;
+        accepted = true;
+        tracker.corrected_count++;
+      }
+    }
+
+    if (accepted) {
+      tracker.accumulated_count += used_delta * forward_sign;
+    } else {
+      // 診断用: 捨てた差分を mros_debug_topic に出す(動作は変えない)。
+      tracker.rejected_count++;
+      debug_message("DDSM id=%u rejected delta=%lld elapsed=%lums limit=%.0f total=%lu",
+                    static_cast<unsigned>(motor_id), static_cast<long long>(delta),
+                    static_cast<unsigned long>(elapsed_ms), physically_possible_delta,
+                    static_cast<unsigned long>(tracker.rejected_count));
     }
   }
 
@@ -599,8 +627,7 @@ bool update_ddsm_wheel_position(uint8_t motor_id, int forward_sign,
 
 bool send_ddsm_velocity_command(uint8_t motor_id, int16_t command) {
   ddsm.ddsm_ctrl(motor_id, command, DDSM_VELOCITY_ACCELERATION, 0);
-  return ddsm.last_feedback_ok == 1 && ddsm.last_rx_valid &&
-         ddsm.last_rx_data[0] == motor_id && ddsm.last_rx_data[1] == 0x64 &&
+  return ddsm.last_feedback_ok == 1 &&
          (ddsm.fault_code & DDSM_ERROR_MASK) == 0;
 }
 
@@ -770,7 +797,7 @@ void control_motor(const geometry_msgs__msg__Twist* arg_twist) {
   int lf_goal_vel = (int)(lf_goal_vel_r / (2 * M_PI) * 60.0 / motor_vel_unit);
   
   vehicle_run(l_goal_vel, rf_goal_vel, lf_goal_vel, r_goal_vel);
-
+ 
   #elif defined(CUB_TARGET_MCUB)
   int32_t r_goal_vel = (int32_t)(r_vel_r / (2 * M_PI) * 60.0 / motor_vel_unit); // right goal velocity
   int32_t l_goal_vel = (int32_t)(l_vel_r / (2 * M_PI) * 60.0 / motor_vel_unit); // left goal velocity
