@@ -116,7 +116,7 @@ private:
         }
 
 
-#elif defined(CUB_TARGET_MCUB)
+#elif defined(CUB_TARGET_MCUB) || defined(CUB_TARGET_MCUB2)
         int32_t delta_left_pos = (left_wheel_position - last_left_wheel_pos_);     // pulse
         int32_t delta_right_pos = (right_wheel_position - last_right_wheel_pos_);  // pulse
 #endif
@@ -135,7 +135,7 @@ private:
 #ifdef CUB_TARGET_CUB4
         theta_ = yaw_;
         // CUB4の場合、角速度はIMUから取得（imu_callbackで設定済み）
-#elif defined(CUB_TARGET_MCUB)
+#elif defined(CUB_TARGET_MCUB) || defined(CUB_TARGET_MCUB2)
         delta_theta = (delta_right - delta_left) / wheel_distance_;  // [rad]
         theta_ += delta_theta;
         // MCUBの場合、角速度を計算
@@ -279,6 +279,12 @@ private:
     const double wheel_distance_ = 125.0 / 1000.0;   // 車輪間距離 [mm]
     const double wheel_circumference_ = 40 * M_PI / 1000.0;       // 車輪の円周 [mm]　直径 * pi
     const double ang_res_ = 0.088;    // [deg/pulse] motor pluse resolution
+    const double pulse2meter_param_ = ang_res_ * wheel_circumference_ / 360.0;
+#elif defined(CUB_TARGET_MCUB2)
+    // CUB_TARGET が mcub2 の場合のコード (DDSM210)
+    const double wheel_distance_ = 152.0 / 1000.0;   // 車輪間距離 [m]
+    const double wheel_circumference_ = 72.6 * M_PI / 1000.0;       // 車輪の円周 [m]　直径 * pi
+    const double ang_res_ = 360.0 / 32768.0;    // [deg/pulse] DDSM210 は 32768 count/rev
     const double pulse2meter_param_ = ang_res_ * wheel_circumference_ / 360.0;
 #endif
 

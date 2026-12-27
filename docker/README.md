@@ -84,6 +84,7 @@
 - scripts: Docker的には関係ないスクリプト置き場。ホスト環境のセットアップ用スクリプトなど。
   - install_host_settings.sh: Cub4用
   - mcub_host_settings.sh: mCub用
+  - mcub2_host_settings.sh: mCub2(DDSM210)用
   - libuvc_installation.sh: ?
 
 ### Dockerコンテナの構造

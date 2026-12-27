@@ -10,7 +10,8 @@ DDSM_CTRL::DDSM_CTRL()
     : packet_length(10),  // Initialize const member in the initializer list
       ddsm_type(TYPE_DDSM115), 
       get_info_flag(false),
-      pSerial(nullptr)
+      pSerial(nullptr),
+      last_feedback_ok(0)
 {
     packet_move[0] = 0x01;
     packet_move[1] = 0x64;
@@ -59,6 +60,7 @@ void DDSM_CTRL::clear_ddsm_buffer() {
 
 // feedback data from ddsm210
 int DDSM_CTRL::ddsm210_fb() {
+	last_feedback_ok = -1;  // 失敗を既定値とし、成功時のみ 1 にする
 	unsigned long startTime = millis();
 
 	while (pSerial->available() <10) {
@@ -81,6 +83,11 @@ int DDSM_CTRL::ddsm210_fb() {
   int feedback_type = data[1];
   uint8_t ID = data[0];
 
+  // 応答のID・コマンド種別が直前の送信フレームと一致しなければ失敗扱い
+  if (ID != packet_move[0] || feedback_type != packet_move[1]) {
+    return -1;
+  }
+
   if (feedback_type == 0x64) {
     speed_data = (data[2] << 8) | data[3];
     if (speed_data & 0x8000) {
@@ -99,12 +106,17 @@ int DDSM_CTRL::ddsm210_fb() {
     mileage = (int32_t)((uint32_t)data[2] << 24 | (uint32_t)data[3] << 16 | (uint32_t)data[4] << 8 | (uint32_t)data[5]);
     ddsm_pos = (data[6] << 8) | data[7];
     fault_code = data[8];
+  } else if (feedback_type == 0xA0 || feedback_type == 0x75) {
+    // モード切替(0xA0)/モード読出し(0x75)の応答
+    ddsm_mode = data[2];
   }
+  last_feedback_ok = 1;
   return 1;
 }
 
 // feedback data from ddsm115.
 int DDSM_CTRL::ddsm115_fb() {
+	last_feedback_ok = -1;  // 失敗を既定値とし、成功時のみ 1 にする
 	unsigned long startTime = millis();
 
 	while (pSerial->available() <10) {
@@ -148,6 +160,7 @@ int DDSM_CTRL::ddsm115_fb() {
     ddsm_pos = (data[6] << 8) | data[7];
     fault_code = data[8];
   }
+  last_feedback_ok = 1;
   return 1;
 }
 
@@ -166,6 +179,7 @@ int DDSM_CTRL::ddsm_id_check() {
 
 	packet_move[8] = 0x00;
 	packet_move[9] = 0xDE;
+	clear_ddsm_buffer();  // 古い応答を捨ててから送信
 	pSerial->write(packet_move, packet_length);
 
 	unsigned long startTime = millis();
@@ -287,7 +301,32 @@ void DDSM_CTRL::ddsm_change_mode(uint8_t id, uint8_t mode) {
     }
     packet_move[9] = crc;
   }
+  clear_ddsm_buffer();
   pSerial->write(packet_move, packet_length);
+}
+
+// モード読出し(0x75)。DDSM210用。成功時は現在のモード、失敗時は -1。
+void DDSM_CTRL::ddsm_get_mode(uint8_t id) {
+  packet_move[0] = id;
+  packet_move[1] = 0x75;
+  packet_move[2] = 0x00;
+  packet_move[3] = 0x00;
+  packet_move[4] = 0x00;
+  packet_move[5] = 0x00;
+  packet_move[6] = 0x00;
+  packet_move[7] = 0x00;
+  packet_move[8] = 0x00;
+  // CRC-8/MAXIM
+  uint8_t crc = 0;
+  for (size_t i = 0; i < packet_length - 1; ++i) {
+    crc = crc8_update(crc, packet_move[i]);
+  }
+  packet_move[9] = crc;
+
+  clear_ddsm_buffer();
+  pSerial->write(packet_move, packet_length);
+
+  ddsm210_fb();
 }
 
 // --- DDSM115 ---
@@ -303,18 +342,24 @@ void DDSM_CTRL::ddsm_change_mode(uint8_t id, uint8_t mode) {
 //    wherever the mode is set to position mode
 //    the currently position is the 0 position and it moves to the goal position
 //    at the direction as the shortest path.
-void DDSM_CTRL::ddsm_ctrl(uint8_t id, int cmd, uint8_t act) {
+void DDSM_CTRL::ddsm_ctrl(uint8_t id, int cmd, uint8_t act, uint8_t brake) {
   packet_move[0] = id;
   packet_move[1] = 0x64;
-
+  
   packet_move[2] = (cmd >> 8) & 0xFF;
   packet_move[3] = cmd & 0xFF;
 
-  packet_move[4] = 0x00;
-  packet_move[5] = 0x00;
+  if (ddsm_type == TYPE_DDSM210) {
+    // DDSM210 のフィードバック内容指定
+    packet_move[4] = 0x01;  // feedback 1: speed
+    packet_move[5] = 0x02;  // feedback 2: bus current
+  } else {
+    packet_move[4] = 0x00;
+    packet_move[5] = 0x00;
+  }
 
   packet_move[6] = act;
-  packet_move[7] = 0x00;
+  packet_move[7] = brake;
 
   // CRC-8/MAXIM
   uint8_t crc = 0;
@@ -323,6 +368,7 @@ void DDSM_CTRL::ddsm_ctrl(uint8_t id, int cmd, uint8_t act) {
   }
   packet_move[9] = crc;
 
+  clear_ddsm_buffer();
   pSerial->write(packet_move, packet_length);
 
   ddsm210_fb();
@@ -352,6 +398,7 @@ void DDSM_CTRL::ddsm_get_info(uint8_t id) {
     crc = crc8_update(crc, packet_move[i]);
   }
   packet_move[9] = crc;
+  clear_ddsm_buffer();
   pSerial->write(packet_move, packet_length);
   if (ddsm_type == TYPE_DDSM115) {
   	ddsm115_fb();

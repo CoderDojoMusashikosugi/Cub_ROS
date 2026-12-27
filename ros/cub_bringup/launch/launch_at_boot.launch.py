@@ -22,7 +22,7 @@ def generate_launch_description():
             PathJoinSubstitution(
                 [FindPackageShare("mcub_bringup"), "launch", "launch_at_boot.launch.py"]
             ),
-            condition=IfCondition("true" if (cub_target == 'mcub' or cub_target == 'mcub_direct') else "false")
+            condition=IfCondition("true" if (cub_target == 'mcub' or cub_target == 'mcub_direct' or cub_target == 'mcub2') else "false")
         ),
         IncludeLaunchDescription(
             PathJoinSubstitution(

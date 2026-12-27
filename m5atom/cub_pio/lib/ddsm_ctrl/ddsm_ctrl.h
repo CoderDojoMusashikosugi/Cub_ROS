@@ -12,7 +12,7 @@
 #define TYPE_DDSM115  1
 #define TYPE_DDSM210  2
 #define TIME_BETWEEN_CMD 4
-#define TIME0UT 4
+#define TIME0UT 25
 
 
 class DDSM_CTRL{
@@ -25,8 +25,9 @@ public:
 	virtual int ddsm_id_check();
 	virtual int ddsm_change_id(uint8_t id);
 	virtual void ddsm_change_mode(uint8_t id, uint8_t mode);
-	virtual void ddsm_ctrl(uint8_t id, int cmd, uint8_t act);
-	virtual void ddsm_get_info(uint8_t id);
+	virtual void ddsm_get_mode(uint8_t id);  // 結果は last_feedback_ok (1:成功 -1:失敗)
+	virtual void ddsm_ctrl(uint8_t id, int cmd, uint8_t act, uint8_t brake = 0);  // brake追加, 結果は last_feedback_ok (1:成功 -1:失敗)
+	virtual void ddsm_get_info(uint8_t id);  // 結果は last_feedback_ok (1:成功 -1:失敗)
 	virtual void ddsm_stop(uint8_t id);
 	virtual int ddsm210_fb();
 	virtual int ddsm115_fb();
@@ -53,6 +54,8 @@ public:
 	int ddsm_pos;    // 115 210[info]
 
 	int fault_code;  // 115 210
+
+	int last_feedback_ok;  // 直前の応答の成否 (1:成功 -1:失敗)
 };
 
 #endif
