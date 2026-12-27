@@ -127,6 +127,20 @@ ros2 launch ekf_localizer ekf_locali.launch.py
 
 ### 4.2 位置推定精度の調整
 
+#### RTK-FIXでないときのGPS影響を下げる
+
+`ekf_locali.launch.py` が読み込む `config/ekf/ekf.yaml` で `SIGMA_GPS_NON_RTK` を設定します。
+現在のRTK-FIX状態が確認できない場合も含め、GPSのX/Y共分散をこの標準偏差以上にして、
+NDT・オドメトリ・IMUを相対的に優先します。初回位置と初期ヨー角の自動設定、および
+GPSリスポーンはRTK-FIXが確認できる場合に限られます。
+
+```yaml
+SIGMA_GPS_NON_RTK: 10.0  # [m] 大きくするほど非RTK時のGPS影響が小さくなる
+```
+
+RTK-FIX時はGPSメッセージの共分散を使います。`SIGMA_GPS` はGPS共分散が不正・欠落した場合の
+代替値であり、通常のGPS共分散が届いているときの重み調整には使われません。
+
 #### **推定が不安定な場合**
 
 **症状1: 位置がジャンプする**
@@ -154,7 +168,7 @@ max_covariance_threshold: 15.0  # デフォルト10.0から緩和
 
 ```yaml
 # ekf.yaml
-SIGMA_GPS: 5.0  # デフォルト3.0から増やす（GPS信頼度を下げる）
+SIGMA_GPS_NON_RTK: 10.0  # 非RTK時のGPS信頼度を下げる
 ```
 
 #### **推定の応答性を調整**
@@ -166,7 +180,7 @@ SIGMA_GPS: 5.0  # デフォルト3.0から増やす（GPS信頼度を下げる�
 SIGMA_IMU: 0.0001   # IMUの信頼度
 SIGMA_ODOM: 0.0001  # オドメトリの信頼度
 SIGMA_NDT: 0.0001   # NDTの信頼度
-SIGMA_GPS: 3.0      # GPSの信頼度
+SIGMA_GPS_NON_RTK: 10.0  # 非RTK時のGPS信頼度
 ```
 
 - 値を**小さく** → そのセンサを信頼して素早く反映
@@ -468,7 +482,8 @@ max_covariance_threshold: 15.0  # 緩和
 | `SIGMA_IMU` | IMU信頼度 | 高信頼/応答速い | 低信頼/応答遅い |
 | `SIGMA_ODOM` | オドメトリ信頼度 | 高信頼/応答速い | 低信頼/応答遅い |
 | `SIGMA_NDT` | NDT信頼度 | 高信頼/応答速い | 低信頼/応答遅い |
-| `SIGMA_GPS` | GPS信頼度 | 高信頼/応答速い | 低信頼/応答遅い |
+| `SIGMA_GPS` | GPS共分散が不正・欠落した場合の代替標準偏差 | 高信頼/応答速い | 低信頼/応答遅い |
+| `SIGMA_GPS_NON_RTK` | 非RTK時のGPS信頼度 | 高信頼/応答速い | 低信頼/応答遅い |
 | `TH_MAHALANOBIS` | 安定性 | 厳格/不安定 | 緩い/安定 |
 | `TH_POSE_COVARIANCE` | 強制更新閾値 | 厳格 | 緩い |
 

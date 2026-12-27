@@ -39,6 +39,7 @@ EKF::EKF() : Node("EKF")
 	this->declare_parameter<std::string>("navsat_topic_name", "/um982_node/fix");
 	this->declare_parameter<bool>("require_rtk_fix_for_respawn", true);
 	this->declare_parameter<double>("SIGMA_GPS", 3.0);
+	this->declare_parameter<double>("SIGMA_GPS_NON_RTK", 10.0);
 	this->declare_parameter<double>("EKF_HZ", 30.0);
 	this->declare_parameter<std::string>("initialpose_topic_name", "/initialpose");
     this->declare_parameter<double>("measurement_suppress_duration", 2.0);
@@ -93,6 +94,7 @@ EKF::EKF() : Node("EKF")
 	this->get_parameter("navsat_topic_name", navsat_topic_name_);
 	this->get_parameter("require_rtk_fix_for_respawn", require_rtk_fix_for_respawn_);
 	this->get_parameter("SIGMA_GPS", SIGMA_GPS_);
+	this->get_parameter("SIGMA_GPS_NON_RTK", SIGMA_GPS_NON_RTK_);
 	this->get_parameter("EKF_HZ", ekf_hz_);
     this->get_parameter("initialpose_topic_name", initialpose_topic_name_);
     this->get_parameter("measurement_suppress_duration", measurement_suppress_duration_);
@@ -155,6 +157,7 @@ EKF::EKF() : Node("EKF")
     std::cout << "  TH_POSE_COVARIANCE      : " << std::fixed << th_pose_covariance_ << std::endl;
     std::cout << "  TH_DIRECTION_COVARIANCE : " << std::fixed << th_direction_covariance_ << std::endl;
 	std::cout << "  SIGMA_GPS               : " << std::fixed << SIGMA_GPS_ << std::endl;
+	std::cout << "  SIGMA_GPS_NON_RTK       : " << std::fixed << SIGMA_GPS_NON_RTK_ << std::endl;
 	std::cout << "  GPS_MEASUREMENT_ENABLE  : " << gps_measurement_enable_ << std::endl;
 	std::cout << "  NDT_MEASUREMENT_ENABLE  : " << ndt_measurement_enable_ << std::endl;
 	std::cout << "\n[GPS RESPAWN PARAMETERS]" << std::endl;
@@ -903,16 +906,18 @@ bool EKF::is_gps_fix_quality(const geometry_msgs::msg::PoseWithCovarianceStamped
 {
     // RTK-FIXステータスチェック（/fixトピックを受信している場合）
     if(require_rtk_fix_for_respawn_) {
-        if(has_received_navsat_) {
-            double elapsed = (this->now() - last_navsat_time_).seconds();
-            if(elapsed > 2.0) {
-                std::cout << "[GPS RESPAWN BLOCKED] NavSatFix data is stale (" << elapsed << " s > 2.0 s)" << std::endl;
-                return false;
-            }
-            if(!is_rtk_fixed_) {
-                std::cout << "[GPS RESPAWN BLOCKED] GNSS is not RTK-FIX" << std::endl;
-                return false;
-            }
+        if(!has_received_navsat_) {
+            std::cout << "[GPS RESPAWN BLOCKED] No NavSatFix status received" << std::endl;
+            return false;
+        }
+        double elapsed = (this->now() - last_navsat_time_).seconds();
+        if(elapsed < 0.0 || elapsed > 2.0) {
+            std::cout << "[GPS RESPAWN BLOCKED] NavSatFix data is stale (" << elapsed << " s)" << std::endl;
+            return false;
+        }
+        if(!is_rtk_fixed_) {
+            std::cout << "[GPS RESPAWN BLOCKED] GNSS is not RTK-FIX" << std::endl;
+            return false;
         }
     }
 
@@ -1181,8 +1186,9 @@ void EKF::gps_pose_callback(const geometry_msgs::msg::PoseWithCovarianceStamped:
         }
     }
 
-    // 初回GPS受信時に自動初期化（RTK-FIXでなくてもgps_updaterを通過した有効な座標であれば初期位置を設定）
-    if (gps_auto_init_enable_ && !is_gps_pose_initialized_) {
+    // RTK-FIXが確認できた場合のみGPSで初期位置を設定
+    const bool rtk_fix = has_current_rtk_fix();
+    if (gps_auto_init_enable_ && rtk_fix && !is_gps_pose_initialized_) {
         double x = msg->pose.pose.position.x;
         double y = msg->pose.pose.position.y;
         double z = msg->pose.pose.position.z;
@@ -1220,7 +1226,8 @@ void EKF::gps_pose_callback(const geometry_msgs::msg::PoseWithCovarianceStamped:
     }
 
     // GPSの移動軌跡から初期ヨー角を自動補正（NDT収束前に移動した場合）
-    if (gps_auto_init_enable_ && gps_auto_yaw_init_enable_ && is_gps_pose_initialized_ && !is_gps_yaw_initialized_) {
+    if (gps_auto_init_enable_ && rtk_fix && gps_auto_yaw_init_enable_ &&
+        is_gps_pose_initialized_ && !is_gps_yaw_initialized_) {
         double x = msg->pose.pose.position.x;
         double y = msg->pose.pose.position.y;
         double z = msg->pose.pose.position.z;
@@ -1369,6 +1376,12 @@ void EKF::measurement_update_gps()
     if(!std::isfinite(R(1,1)) || R(1,1) < 1e-6) R(1,1) = SIGMA_GPS_ * SIGMA_GPS_;
     if(!std::isfinite(R(0,1))) R(0,1) = 0.0;
     if(!std::isfinite(R(1,0))) R(1,0) = 0.0;
+
+    if(!has_current_rtk_fix()) {
+        const double non_rtk_variance = std::pow(std::max(SIGMA_GPS_NON_RTK_, SIGMA_GPS_), 2);
+        R(0,0) = std::max(R(0,0), non_rtk_variance);
+        R(1,1) = std::max(R(1,1), non_rtk_variance);
+    }
     
     // Innovation covariance S
     Eigen::MatrixXd S = H * P_ * H.transpose() + R;
@@ -1404,6 +1417,16 @@ void EKF::navsat_callback(const sensor_msgs::msg::NavSatFix::ConstSharedPtr msg)
     last_navsat_time_ = this->now();
     // STATUS_GBAS_FIX (2) は RTK-FIX に対応 (cub_um982 等)
     is_rtk_fixed_ = (msg->status.status >= sensor_msgs::msg::NavSatStatus::STATUS_GBAS_FIX);
+}
+
+bool EKF::has_current_rtk_fix() const
+{
+    if(!has_received_navsat_ || !is_rtk_fixed_) {
+        return false;
+    }
+
+    const double elapsed = (this->now() - last_navsat_time_).seconds();
+    return elapsed >= 0.0 && elapsed <= 2.0;
 }
 
 void EKF::process()

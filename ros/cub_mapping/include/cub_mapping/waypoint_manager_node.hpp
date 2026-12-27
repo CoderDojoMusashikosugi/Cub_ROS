@@ -128,6 +128,9 @@ private:
   bool auto_save_;
   bool show_waypoint_numbers_;
   bool show_connections_;
+  bool show_stop_lines_;
+  double stop_line_margin_;
+  double stop_line_half_width_;
 
   // State tracking
   bool data_modified_;

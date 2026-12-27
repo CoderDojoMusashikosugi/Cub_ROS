@@ -53,6 +53,7 @@ private:
 	Eigen::Matrix3d calc_rotation_matrix(Eigen::Vector3d euler_angle);
 	Eigen::VectorXd measurement_function(Eigen::VectorXd x,Eigen::MatrixXd h);
 	void measurement_update_gps();
+	bool has_current_rtk_fix() const;
 	bool check_mahalanobis_distance(geometry_msgs::msg::PoseStamped ekf_pose, geometry_msgs::msg::PoseStamped ndt_pose);
 	bool check_ekf_covariance(geometry_msgs::msg::PoseStamped ekf_pose);
 	void reset_ekf(double x, double y, double yaw);
@@ -147,6 +148,7 @@ private:
 	double th_direction_covariance_;
 	double dt_;
 	double SIGMA_GPS_;
+	double SIGMA_GPS_NON_RTK_;
 	double ekf_hz_;
 
 	// GPS高精度リスポーン関連のパラメータ
