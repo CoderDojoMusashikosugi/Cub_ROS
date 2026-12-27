@@ -80,7 +80,7 @@ def generate_launch_description():
         Node(
             package='rviz2',
             executable='rviz2',
-            arguments=['-d', PathJoinSubstitution([FindPackageShare('cub_visualization'), 'config', 'mcub2.rviz' if is_mcub2 else 'mcub.rviz'])],
+            arguments=['-d', PathJoinSubstitution([FindPackageShare('cub_visualization'), 'config', 'mcub.rviz'])],
             output='screen',
             condition=IfCondition(LaunchConfiguration('use_rviz')),
         ),

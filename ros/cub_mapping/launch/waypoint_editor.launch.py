@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
 
+# CUB_TARGET=mcub2 の場合は、実機のCPU負荷が高いため既定ではRViz2を起動しない(Foxgloveなどで確認する)。
+# 起動したい場合は use_rviz:=true を指定する。
+# 別のウェイポイントファイルを使う場合は waypoint_file:=<パス> を指定する(保存は読み込んだファイルに上書きされる)。
+# 追加は ros2 service call /add_waypoint cub_mapping/srv/AddWaypoint ...(srv定義を参照)
 # 地図の保存には ros2 service call /save_waypoints std_srvs/srv/Trigger
 # グループ作成には ros2 service call /create_group cub_mapping/srv/CreateGroup '{group_name: \"Test Path\", require_input: false}'
 
@@ -7,11 +11,13 @@ import os
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
+from launch.conditions import IfCondition
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 
 def generate_launch_description():
     pkg_dir = get_package_share_directory('cub_mapping')
+    is_mcub2 = os.getenv('CUB_TARGET', 'cub4') == 'mcub2'
 
     # Launch arguments
     waypoint_file_arg = DeclareLaunchArgument(
@@ -42,6 +48,12 @@ def generate_launch_description():
         'rviz_config',
         default_value=os.path.join(pkg_dir, 'rviz', 'waypoint_editor.rviz'),
         description='Path to RViz config file'
+    )
+
+    use_rviz_arg = DeclareLaunchArgument(
+        'use_rviz',
+        default_value='false' if is_mcub2 else 'true',
+        description='Launch rviz2 if true'
     )
 
     use_sim_time_arg = DeclareLaunchArgument(
@@ -114,7 +126,8 @@ def generate_launch_description():
         name='rviz2',
         output='screen',
         arguments=['-d', LaunchConfiguration('rviz_config')],
-        parameters=[{'use_sim_time': LaunchConfiguration('use_sim_time')}]
+        parameters=[{'use_sim_time': LaunchConfiguration('use_sim_time')}],
+        condition=IfCondition(LaunchConfiguration('use_rviz'))
     )
 
     return LaunchDescription([
@@ -123,6 +136,7 @@ def generate_launch_description():
         pcd_file_arg,
         params_file_arg,
         rviz_config_arg,
+        use_rviz_arg,
         use_sim_time_arg,
         waypoint_manager_node,
         map_server_node,
